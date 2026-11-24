@@ -1,0 +1,33 @@
+{
+  "schema": 2,
+  "id": "pcdisplay",
+  "name": "PC Display",
+  "version": "0.5.0",
+  "summary": "Use the goggles as a PC monitor over USB, with head tracking.",
+  "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More → PC Display, then connect from the web app or eyepiece-pc.",
+  "authors": ["Zuim"],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/tinkerglass-org/tinkerglass/tree/main/mods/pcdisplay",
+    "companions": [{ "label": "eyepiece-pc (PC app)", "url": "https://github.com/zuim/eyepiece-pc/releases" }]
+  },
+  "firmware": ["01.00.1600"],
+  "requires": ["core.display", "core.hub"],
+  "default": true,
+  "capabilities": ["video plane", "hides the UI while streaming", "grabs the buttons", "USB network (RNDIS)", "head tracking"],
+  "build": {
+    "bins": {
+      "pcdisplay_bridge": {
+        "src": ["bridge/pcdisplay_bridge.c", "bridge/hwdec.c", "bridge/dispout.c", "bridge/headtrack.c",
+                "bridge/rndis.c"],
+        "libs": ["dl", "m"]
+      }
+    }
+  },
+  "assets": ["assets/icon.rgba"],
+  "menu": [
+    { "label": "PC Display", "subtitle": "Use the goggles as a PC monitor", "icon": "assets/icon.rgba",
+      "run": "pcdisplay_bridge", "args": ["-b"], "priority": 200 }
+  ],
+  "web": { "panel": "web/Panel.svelte" }
+}

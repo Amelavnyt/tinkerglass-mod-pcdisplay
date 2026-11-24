@@ -1,0 +1,114 @@
+# PC Display (`pcdisplay`)
+
+Use the DJI Goggles 3 as a PC monitor over the USB cable, with head tracking
+sent back to the PC. No drone and no Wi-Fi needed.
+
+```
+PC ──adb forward tcp:42420 (or RNDIS)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 plane
+PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
+```
+
+The mod adds **PC Display** to the More menu. A tap starts `pcdisplay_bridge -b`.
+The bridge receives H.264/HEVC from the PC, decodes it in hardware, scans it
+out on the VIDEO0 plane below the UI, and streams the head orientation back on
+the same connection; it gets that from tinkerglass's hub (`core.hub`), which owns the
+MCU's attitude stream. While a stream is shown it holds the GUI-hide lease of
+`core.display`, which makes the UI plane transparent; if the bridge dies, the
+lease goes with it and the UI is back. The mod hooks nothing in `dji_glasses`.
+
+PC side: [eyepiece-pc](https://github.com/zuim/eyepiece-pc) (desktop capture,
+encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
+
+Status: tested on firmware 01.00.1600 (menu launch, Back exit, hardware decode,
+head tracking, RNDIS).
+
+## Usage
+
+1. On the goggles: **More → PC Display**. A waiting screen is shown until a PC
+   connects.
+2. On the PC: the web app's PC Display panel, or `eyepiece-pc` (it sets up
+   `adb forward tcp:42420 tcp:42420` itself).
+3. **Back** exits the bridge and returns to the goggles UI.
+
+A PC disconnect does not end a menu-launched session: the waiting screen comes
+back and another client can connect. Log: `run/pcdisplay/bridge.log` (shown in
+the web app's Logs tab).
+
+## Wire protocol
+
+There is one TCP connection on 127.0.0.1:42420. Video goes PC → goggles, and
+pose and stats come back on the same socket. Every message is an 8-byte
+little-endian header (`'E' 'P' type flags u32 len`) followed by the payload.
+Protocol version 1.
+
+The definition is [protocol.json](protocol.json): message types (PC → goggles: VIDEO,
+PING, CTRL, STREAM; goggles → PC: POSE, PONG, LOG, FRAME, INFO), constants and the layout
+of every payload. `./tg build` turns it into [bridge/proto.h](bridge/proto.h) (with
+compile-time layout checks), [web/proto.ts](web/proto.ts) for the web app's panel, and
+eyepiece-pc's `crates/eyepiece-link/src/proto_gen.rs` (`./tg build --pc=<checkout>`; CI
+warns when that copy differs). Don't edit the generated files. Compatible changes only: new
+types, ops and flags are ignored by older peers, and structs grow only at the end.
+
+## Head tracking
+
+The bridge is a client of the hub (`device/sdk/tg_hub.h`): it subscribes to the
+IMU topic while the PC asks for head tracking (`EP_OP_HEADTRACK` on) and
+unsubscribes when the PC turns it off or disconnects. The hub starts the MCU
+stream for its first subscriber and stops it when the last one is gone, also
+when a client dies (its socket closes). The bridge has no code of DJI's bus
+any more: it can't start the stream, so it can't leave it running either.
+
+Without a hub there is no head tracking (the bridge logs why and tries again
+once a second while the PC wants it, so a hub that starts later is picked up).
+That is the case without a session, and for a bridge started from the ADB shell
+(`eyepiece-pc` deploy) while SELinux is enforcing: the shell's domain (`su`) may
+not connect to the hub's socket. A permissive session (`tg connect`, the web
+app) or a bridge started from the menu has it. We chose this over keeping the
+bridge's own bus path as a fallback: two owners of the MCU switch are what the
+hub is there to prevent (one's stop ends the other's stream), and `eyepiece-pc`
+needs a running tinkerglass session anyway (for the GUI-hide lease).
+
+`pcdisplay_bridge -Z` runs the hub's stopper (`tinkerglass_hub -Z`): it sends the
+MCU attitude stop, unless a hub is running, which owns the stream and stops it
+itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
+`MCU attitude`, as eyepiece-pc's safety stop expects.
+
+## Safety
+
+- The bridge never talks to the MCU; the hub sends the two fixed payloads
+  (start, stop) and stops the stream on every exit path (see `core.hub`).
+- It writes only its run dir (`$TG_RUN_DIR`, default `/data/vendor/tinkerglass/run/pcdisplay`)
+  and the lease file of `core.display`; without `core.display`'s answer there is no video.
+  It never writes `/system`, `/vendor` or a partition.
+- Streaming and head tracking under SELinux enforcing are not yet tested
+  (see docs/safety.md).
+
+## Bridge options
+
+```
+-p PORT      TCP port on 127.0.0.1 (default 42420)
+-A           listen on all interfaces instead of loopback
+-V           no video (head tracking only)
+-H           no head tracking
+-Z           run the hub's MCU head-attitude stopper, then exit (recovery)
+-b           exit on Back key (menu launches)
+-1           exit after the first client disconnects
+-F N         decoder frame buffers (default 12)
+-S DIR       cache sync direction before reading frames
+-O plane[:M] scan-out on the VIDEO0 plane of VOP mask M (default plane:1; VOP0 drives both eyes)
+-M           log display timing every 3 s
+-Q VFP       experimental: display qsync (variable refresh)
+-L R,F,V     decoder start-config knobs
+-N           null decoder (protocol/latency test)
+-l FILE      log file (default $TG_RUN_DIR/bridge.log)
+```
+
+## Build
+
+Part of `./tg build`. The standalone script builds the binary alone, or an
+x86-64 version for protocol tests on the PC:
+
+```sh
+mods/pcdisplay/bridge/build.sh [OUTDIR]
+mods/pcdisplay/bridge/build.sh host [OUTDIR]
+```

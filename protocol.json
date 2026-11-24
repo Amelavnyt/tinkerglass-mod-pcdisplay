@@ -1,0 +1,92 @@
+{
+  "$comment": "PC Display wire protocol between the PC (eyepiece-pc, the web app's panel) and pcdisplay_bridge on the goggles. The only definition: `./tg build` writes bridge/proto.h, web/proto.ts and the Rust module eyepiece-pc keeps in crates/eyepiece-link/src/proto_gen.rs (`./tg build --pc=<checkout>`). One TCP connection, carried over USB by `adb forward tcp:42420 tcp:42420` (or the goggles' USB network); video goes PC to goggles, head pose and stats come back on the same socket. Every message: an ep_hdr_t + payload. All little-endian, structs packed. Changes stay compatible: new message types, ops and flags are ignored by older peers, struct fields only grow at the end (receivers check the length).",
+  "version": 1,
+  "port": 42420,
+  "max_payload": 4194304,
+  "magic": "EP",
+  "messages": [
+    { "name": "EP_VIDEO", "id": 1, "dir": "pc", "doc": "ep_video_t + Annex-B access unit; flags bit0 = keyframe" },
+    { "name": "EP_PING", "id": 2, "dir": "pc", "doc": "ep_ping_t" },
+    { "name": "EP_CTRL", "id": 3, "dir": "pc", "doc": "u8 op (EP_OP_*) [+ u8 argument]" },
+    { "name": "EP_STREAM", "id": 4, "dir": "pc", "doc": "ep_stream_t: size/codec of the following video (the hardware decoder needs it before it can allocate buffers); once per connection" },
+    { "name": "EP_POSE", "id": 129, "dir": "goggles", "doc": "ep_pose_t" },
+    { "name": "EP_PONG", "id": 130, "dir": "goggles", "doc": "ep_pong_t, the answer to EP_PING" },
+    { "name": "EP_LOG", "id": 131, "dir": "goggles", "doc": "UTF-8 text" },
+    { "name": "EP_FRAME", "id": 132, "dir": "goggles", "doc": "ep_frame_t, one per displayed frame" },
+    { "name": "EP_INFO", "id": 133, "dir": "goggles", "doc": "ep_info_t, sent once on connect" },
+    { "name": "EP_KEYREQ", "id": 134, "dir": "goggles", "doc": "proposed, not sent by the current bridge: data was dropped, send an IDR now; u32 reason (0 = unspecified)" }
+  ],
+  "consts": [
+    { "name": "EP_FLAG_KEY", "value": 1, "type": "u8", "doc": "ep_hdr_t.flags of EP_VIDEO: the access unit is a keyframe" },
+    { "name": "EP_CODEC_H264", "value": 0, "type": "u8" },
+    { "name": "EP_CODEC_HEVC", "value": 1, "type": "u8" },
+    { "name": "EP_OP_RECENTER", "value": 1, "type": "u8", "doc": "EP_CTRL: recenter the yaw" },
+    { "name": "EP_OP_QUIT", "value": 2, "type": "u8", "doc": "EP_CTRL: the bridge exits" },
+    { "name": "EP_OP_HEADTRACK", "value": 3, "type": "u8", "doc": "EP_CTRL + u8 on: start/stop the MCU attitude stream (EP_POSE). Off until the PC asks, off again on disconnect; bridges without it ignore the op and stream always" },
+    { "name": "EP_LAYOUT_MONO", "value": 0, "type": "u8", "doc": "ep_stream_t.layout (older PCs send 0)" },
+    { "name": "EP_LAYOUT_SBS", "value": 1, "type": "u8", "doc": "ep_stream_t.layout: both eyes side by side (left | right), shown in the goggles' 3D display mode (VOP0 left eye, VOP1 right eye, ~60 Hz); only when ep_info_t.flags has EP_INFO_STEREO" },
+    { "name": "EP_SBS_EYE_W", "value": 1280, "type": "u32", "doc": "one eye of a side-by-side stream (the 3D display timing; the goggles have no scaler for it)" },
+    { "name": "EP_SBS_EYE_H", "value": 720, "type": "u32" },
+    { "name": "EP_POSE_SRC_MCU", "value": 3, "type": "u8", "doc": "ep_pose_t.source (1, 2: retired drone-fed sources)" },
+    { "name": "EP_DECODER_NONE", "value": 0, "type": "u8", "doc": "ep_info_t.decoder" },
+    { "name": "EP_DECODER_SOFTWARE", "value": 1, "type": "u8", "doc": "libavcodec" },
+    { "name": "EP_DECODER_HARDWARE", "value": 2, "type": "u8", "doc": "VC8000D" },
+    { "name": "EP_INFO_STEREO", "value": 1, "type": "u8", "doc": "ep_info_t.flags: understands ep_stream_t.layout = EP_LAYOUT_SBS" }
+  ],
+  "structs": [
+    { "name": "ep_hdr_t", "size": 8, "doc": "every message starts with it", "fields": [
+      { "name": "magic0", "type": "u8", "doc": "'E'" },
+      { "name": "magic1", "type": "u8", "doc": "'P'" },
+      { "name": "type", "type": "u8", "doc": "EP_VIDEO ... EP_KEYREQ" },
+      { "name": "flags", "type": "u8" },
+      { "name": "len", "type": "u32", "doc": "payload bytes, at most EP_MAX_PAYLOAD" }
+    ] },
+    { "name": "ep_video_t", "size": 12, "doc": "EP_VIDEO, followed by the access unit", "fields": [
+      { "name": "pts_us", "type": "u64", "doc": "PC capture time (PC monotonic clock)" },
+      { "name": "codec", "type": "u8", "doc": "EP_CODEC_*; the bridge picks its decoder from it" },
+      { "name": "rsv", "type": "u8", "count": 3 }
+    ] },
+    { "name": "ep_stream_t", "size": 8, "doc": "EP_STREAM", "fields": [
+      { "name": "width", "type": "u16" },
+      { "name": "height", "type": "u16" },
+      { "name": "codec", "type": "u8", "doc": "EP_CODEC_*" },
+      { "name": "fps", "type": "u8" },
+      { "name": "layout", "type": "u8", "doc": "EP_LAYOUT_* (older PCs send 0 = mono)" },
+      { "name": "rsv", "type": "u8" }
+    ] },
+    { "name": "ep_ping_t", "size": 8, "doc": "EP_PING", "fields": [
+      { "name": "t_pc_us", "type": "u64", "doc": "PC clock when sent" }
+    ] },
+    { "name": "ep_pong_t", "size": 16, "doc": "EP_PONG", "fields": [
+      { "name": "t_pc_us", "type": "u64", "doc": "echo of ep_ping_t.t_pc_us" },
+      { "name": "t_dev_us", "type": "u64", "doc": "goggles' clock when the ping arrived" }
+    ] },
+    { "name": "ep_pose_t", "size": 24, "doc": "EP_POSE", "fields": [
+      { "name": "t_dev_us", "type": "u64", "doc": "goggles' monotonic clock when the sample arrived" },
+      { "name": "yaw_deg", "type": "f32", "doc": "+ = right" },
+      { "name": "pitch_deg", "type": "f32", "doc": "+ = up" },
+      { "name": "roll_deg", "type": "f32", "doc": "+ = right ear down" },
+      { "name": "active", "type": "u8", "doc": "always 1" },
+      { "name": "source", "type": "u8", "doc": "EP_POSE_SRC_*" },
+      { "name": "rsv", "type": "u16" }
+    ] },
+    { "name": "ep_frame_t", "size": 40, "doc": "EP_FRAME", "fields": [
+      { "name": "pts_us", "type": "u64", "doc": "echo of ep_video_t.pts_us" },
+      { "name": "t_recv_us", "type": "u64", "doc": "goggles' clock: access unit fully received" },
+      { "name": "t_shown_us", "type": "u64", "doc": "goggles' clock: frame handed to the display" },
+      { "name": "decode_us", "type": "u32" },
+      { "name": "convert_us", "type": "u32" },
+      { "name": "queue_depth", "type": "u32", "doc": "access units waiting for the decoder" },
+      { "name": "dropped", "type": "u32", "doc": "access units dropped so far (overflow, waiting for an IDR)" }
+    ] },
+    { "name": "ep_info_t", "size": 12, "doc": "EP_INFO", "fields": [
+      { "name": "version", "type": "u32", "doc": "EP_VERSION" },
+      { "name": "fb_w", "type": "u16", "doc": "output framebuffer size" },
+      { "name": "fb_h", "type": "u16" },
+      { "name": "decoder", "type": "u8", "doc": "EP_DECODER_*" },
+      { "name": "headtrack", "type": "u8", "doc": "bit0 = MCU attitude stream received" },
+      { "name": "flags", "type": "u8", "doc": "EP_INFO_* capabilities (older bridges: 0)" },
+      { "name": "rsv", "type": "u8" }
+    ] }
+  ]
+}
