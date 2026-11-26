@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildHostHub } from "../../../device/runtime/tgd/test/hostbuild.ts";
-import * as P from "../web/proto.ts";
+import { CONTROL, RecordReader, decode, encode } from "../web/wire.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const BIN = mkdtempSync(join(tmpdir(), "pcd-ht-"));
@@ -19,7 +19,7 @@ const procs: ChildProcess[] = [];
 
 before(() => {
   buildHostHub(REPO, HUB);
-  execFileSync(join(REPO, "mods/pcdisplay/bridge/build.sh"), ["host", BIN], { stdio: "ignore" });
+  execFileSync(join(REPO, "mods/pcdisplay/bridge/build.sh"), [BIN], { stdio: "ignore" });
 });
 after(() => {
   for (const p of procs) p.kill("SIGKILL");
@@ -56,7 +56,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** A PC: connects to the bridge, counts EP_POSE messages, collects EP_LOG lines. */
+/** A PC: connects to the bridge, counts Pose messages, collects Log lines. */
 async function pc(port: number) {
   let sock: Socket | null = null;
   for (let i = 0; i < 100 && !sock; i++) {
@@ -69,25 +69,15 @@ async function pc(port: number) {
   }
   assert.ok(sock, "bridge not listening");
   const state = { poses: 0, logs: [] as string[], lastYaw: 0 };
-  let buf = Buffer.alloc(0);
+  const records = new RecordReader();
   sock.on("data", (d: Buffer) => {
-    buf = Buffer.concat([buf, d]);
-    while (buf.length >= P.ep_hdr_t.size) {
-      const len = buf.readUInt32LE(P.ep_hdr_t.len);
-      if (buf.length < P.ep_hdr_t.size + len) break;
-      const type = buf[P.ep_hdr_t.type], p = buf.subarray(P.ep_hdr_t.size, P.ep_hdr_t.size + len);
-      if (type === P.EP_POSE) { state.poses++; state.lastYaw = p.readFloatLE(P.ep_pose_t.yaw_deg); }
-      if (type === P.EP_LOG) state.logs.push(p.toString("utf8"));
-      buf = buf.subarray(P.ep_hdr_t.size + len);
+    for (const r of records.push(d)) {
+      const m = decode(r);
+      if (m.type === "pose") { state.poses++; state.lastYaw = m.pose.yaw; }
+      if (m.type === "log") state.logs.push(m.line);
     }
   });
-  const headtrack = (on: boolean) => {
-    const h = Buffer.alloc(P.ep_hdr_t.size + 2);
-    h[P.ep_hdr_t.magic0] = P.EP_MAGIC0; h[P.ep_hdr_t.magic1] = P.EP_MAGIC1; h[P.ep_hdr_t.type] = P.EP_CTRL;
-    h.writeUInt32LE(2, P.ep_hdr_t.len);
-    h[P.ep_hdr_t.size] = P.EP_OP_HEADTRACK; h[P.ep_hdr_t.size + 1] = on ? 1 : 0;
-    sock!.write(h);
-  };
+  const headtrack = (on: boolean) => sock!.write(encode.control(CONTROL.HEADTRACK, on));
   return { sock, state, headtrack };
 }
 

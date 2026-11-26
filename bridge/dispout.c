@@ -163,7 +163,6 @@ static dispout_t *open_display(int vop_mask, int src_w, int src_h, int stereo_re
     pthread_mutex_init(&o->mu, NULL);
     pthread_mutex_init(&o->push_mu, NULL);
     o->release = release; o->user = user;
-    o->metrics = getenv("TG_METRICS") != NULL;
     const char *st = pane ? NULL : getenv("TG_STEREO");   /* experiment override */
     if (st) stereo_res = atoi(st);
     o->stereo = st != NULL || stereo_res > 0;
@@ -232,13 +231,6 @@ static dispout_t *open_display(int vop_mask, int src_w, int src_h, int stereo_re
                 if (r != 0) vlog("dispout: display_close(vop %d): %d", vop, r);
                 continue;
             }
-        }
-        const char *q = getenv("TG_QSYNC");
-        if (q && vop == 0 && D.qsync_set) {
-            disp_qsync_t qs = { .vfp = (uint32_t)atoi(q), .enable = 1 };
-            r = D.qsync_set(disp, &qs);
-            vlog("dispout: qsync vfp=%u enable → %d", qs.vfp, r);
-            if (r == 0) g_qsync_disp = disp;
         }
         o->disp[o->nvop] = disp;
         o->plane[o->nvop] = plane;
@@ -351,15 +343,6 @@ int dispout_push(dispout_t *o, void *fb) {
              o->pushed, o->popped, o->reclaimed, o->errors);
     pthread_mutex_unlock(&o->push_mu);
     return 0;
-}
-
-/* Turn qsync off again (exit and crash handler; idempotent). */
-void dispout_qsync_off(void) {
-    void *d = g_qsync_disp;
-    if (!d || !D.qsync_set) return;
-    g_qsync_disp = NULL;
-    disp_qsync_t qs = { .vfp = 16, .enable = 0 };
-    D.qsync_set(d, &qs);
 }
 
 /* A bridge killed with SIGKILL in stereo leaves VOP0 in the 3D timing:

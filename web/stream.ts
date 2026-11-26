@@ -2,16 +2,13 @@
 //
 //   getDisplayMedia → (MediaStreamTrackProcessor) VideoFrame → [GPU canvas: 16:9 + black bars]
 //   → WebCodecs VideoEncoder (H.264 High, realtime, hardware) → Annex-B
-//   → PC Display protocol over adb.createSocket("tcp:42420") → pcdisplay_bridge on the goggles
+//   → bridge protocol (./wire.ts) over adb.createSocket("tcp:42420") → pcdisplay_bridge on the goggles
 //   → VC8000D hardware decode → zero-copy scan-out on the display's VIDEO0 plane.
 //
-// Wire protocol: ./proto.ts, generated from ../protocol.json (ep_hdr_t + payload, little-endian).
+// The protocol is eyepiece-pc's (protobuf, version 4): the bridge sends Info, the panel answers
+// with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
 import type { Adb } from "@yume-chan/adb";
-import {
-  EP_CODEC_H264, EP_CODEC_HEVC, EP_CTRL, EP_FLAG_KEY, EP_FRAME, EP_INFO, EP_LOG, EP_MAGIC0, EP_MAGIC1,
-  EP_OP_HEADTRACK, EP_OP_RECENTER, EP_PING, EP_PONG, EP_PORT, EP_POSE, EP_STREAM, EP_VIDEO,
-  ep_frame_t, ep_hdr_t, ep_info_t, ep_ping_t, ep_pong_t, ep_pose_t, ep_stream_t, ep_video_t,
-} from "./proto.ts";
+import { CODEC, CONFIGURE, CONTROL, EP_PORT, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
 // one-shot command over ya-webadb (the panel gets the raw Adb of the web app)
 const run = (adb: Adb, cmd: string) => adb.subprocess.noneProtocol.spawnWaitText(cmd);
 
@@ -25,11 +22,9 @@ export interface StreamOptions {
   bitrate: number;          // bit/s
   codec?: "h264" | "hevc";  // hevc: H.265 if the browser can encode it (else H.264); the goggles decode both in hardware
   gopSeconds?: number;      // keyframe interval (default 2 s)
-  metrics?: boolean;        // pcdisplay_bridge -M: display timing, reported every 3 s (onDisplayTiming)
-  headTracking?: boolean;   // MCU head orientation (EP_POSE → onPose); off by default, setHeadTracking() later
+  headTracking?: boolean;   // MCU head orientation (Pose → onPose); off by default, setHeadTracking() later
   onPose?: (p: Pose) => void;
   onStatus?: (s: StreamStats) => void;
-  onDisplayTiming?: (t: DisplayTiming) => void;
   onLog?: (line: string) => void;
   onStop?: (reason: string) => void;
 }
@@ -44,25 +39,7 @@ export interface StreamStats {
   encoder: string;
 }
 
-// pcdisplay_bridge -M (dispout.c), one line every 3 s, forwarded over the socket as EP_LOG:
-//   "dispout[M]: push→latch p50 A p95 B max C ms | refresh interval p50 D p95 E max F ms | n=N"
-// push→latch: decoded frame handed to the display → the panel refresh that starts showing it
-// (waiting for scan-out; 0–10 ms at 100 Hz, more if frames queue up). refresh interval: time
-// between two shown-frame changes (10 ms = a new frame on every 100 Hz refresh).
-export interface DisplayTiming {
-  latchP50: number; latchP95: number; latchMax: number;
-  intervalP50: number; intervalP95: number; intervalMax: number;
-  n: number;
-}
-const METRICS_RE = /^dispout\[M\]: push→latch p50 ([\d.]+) p95 ([\d.]+) max ([\d.]+) ms \| refresh interval p50 ([\d.]+) p95 ([\d.]+) max ([\d.]+) ms \| n=(\d+)/;
-export function parseDisplayTiming(line: string): DisplayTiming | null {
-  const m = METRICS_RE.exec(line);
-  if (!m) return null;
-  const v = m.slice(1).map(Number);
-  return { latchP50: v[0], latchP95: v[1], latchMax: v[2], intervalP50: v[3], intervalP95: v[4], intervalMax: v[5], n: v[6] };
-}
-
-// ep_pose_t: degrees, +yaw = right, +pitch = up, +roll = right ear down; yaw is relative to
+// Pose: degrees, +yaw = right, +pitch = up, +roll = right ear down; yaw is relative to
 // the direction at start / last recenter (pitch and roll are gravity-referenced).
 export interface Pose { yaw: number; pitch: number; roll: number; tDevUs: number; }
 
@@ -79,16 +56,6 @@ const pct = (v: number[], q: number) => {
   return s[Math.min(s.length - 1, Math.floor(s.length * q))];
 };
 const nowUs = () => Math.round(performance.now() * 1000);
-
-function msg(type: number, payload: Uint8Array, flags = 0): Uint8Array {
-  const b = new Uint8Array(ep_hdr_t.size + payload.length);
-  const dv = new DataView(b.buffer);
-  b[ep_hdr_t.magic0] = EP_MAGIC0; b[ep_hdr_t.magic1] = EP_MAGIC1;
-  b[ep_hdr_t.type] = type; b[ep_hdr_t.flags] = flags;
-  dv.setUint32(ep_hdr_t.len, payload.length, true);
-  b.set(payload, ep_hdr_t.size);
-  return b;
-}
 
 // Codec strings to try, best first. The goggles decode all of them in hardware; a browser's
 // hardware encoder often offers only some profiles or levels (High 5.1 is needed above
@@ -145,7 +112,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   // ---- bridge on the goggles ----
   // Started by core.menu, as from the menu (a running bridge hands over through its lock).
   const bridge = "PC Display's bridge";
-  const line = `pcdisplay -1${o.metrics ? " -M" : ""}`;
+  const line = "pcdisplay -1";
   const taken = await run(o.adb, `printf '%s\\n' '${line}' > ${LAUNCH_REQ}.tmp && mv -f ${LAUNCH_REQ}.tmp ${LAUNCH_REQ} && ` +
     `i=0; while [ -e ${LAUNCH_REQ} ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${LAUNCH_REQ} ] && rm -f ${LAUNCH_REQ} && echo none; true`);
   if (taken.includes("none")) {
@@ -169,64 +136,73 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
 
   const send = (b: Uint8Array) => writer.write(b).catch(e => { if (running) stop("socket: " + (e as Error).message); });
 
-  // ---- receive: PONG (clock sync), FRAME (timings), LOG, INFO ----
+  // ---- receive: Pong (clock sync), Frame (timings), Log, Info, acknowledgements ----
+  const waiting = new Map<string, (status: number) => void>();       // request id → acknowledgement
+  const onMessage = (m: Incoming) => {
+    switch (m.type) {
+      case "pose":
+        o.onPose?.({ tDevUs: m.pose.deviceUs, yaw: m.pose.yaw, pitch: m.pose.pitch, roll: m.pose.roll });
+        break;
+      case "pong": {
+        const rtt = nowUs() - m.pcUs;
+        if (rtt < bestRtt) { bestRtt = rtt; offsetUs = m.deviceUs - (m.pcUs + rtt / 2); }
+        break;
+      }
+      case "frame":
+        st.dec.push(m.frame.decodeUs / 1000);
+        st.dropped = m.frame.dropped;
+        if (offsetUs !== null) st.lat.push((m.frame.shownUs - offsetUs - m.frame.ptsUs) / 1000);
+        break;
+      case "log": say("goggles: " + m.line); break;
+      case "info":
+        say(`tinkerglass: bridge v${m.info.version}, decoder=${["none", "software", "hardware"][m.info.decoder] ?? m.info.decoder}`);
+        infoSeen?.(m.info.version);
+        break;
+      case "configure_ack": waiting.get(m.id)?.(m.status); waiting.delete(m.id); break;
+    }
+  };
+  let infoSeen: ((version: number) => void) | undefined;
+  const info = new Promise<number>((ok) => { infoSeen = ok; });
   (async () => {
     const reader = sock!.readable.getReader();
-    let buf = new Uint8Array(0);
+    const records = new RecordReader();
     try {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
-        const hdrLen = ep_hdr_t.size;
-        while (buf.length >= hdrLen) {
-          const dv = new DataView(buf.buffer, buf.byteOffset);
-          const len = dv.getUint32(ep_hdr_t.len, true);
-          if (buf.length < hdrLen + len) break;
-          const type = buf[ep_hdr_t.type], p = buf.subarray(hdrLen, hdrLen + len);
-          const pv = new DataView(p.buffer, p.byteOffset, p.byteLength);
-          if (type === EP_POSE && len >= ep_pose_t.size) {
-            o.onPose?.({ tDevUs: Number(pv.getBigUint64(ep_pose_t.t_dev_us, true)), yaw: pv.getFloat32(ep_pose_t.yaw_deg, true),
-                         pitch: pv.getFloat32(ep_pose_t.pitch_deg, true), roll: pv.getFloat32(ep_pose_t.roll_deg, true) });
-          } else if (type === EP_PONG && len >= ep_pong_t.size) {
-            const tPc = Number(pv.getBigUint64(ep_pong_t.t_pc_us, true)), tDev = Number(pv.getBigUint64(ep_pong_t.t_dev_us, true));
-            const rtt = nowUs() - tPc;
-            if (rtt < bestRtt) { bestRtt = rtt; offsetUs = tDev - (tPc + rtt / 2); }
-          } else if (type === EP_FRAME && len >= ep_frame_t.size) {
-            const pts = Number(pv.getBigUint64(ep_frame_t.pts_us, true)), tShown = Number(pv.getBigUint64(ep_frame_t.t_shown_us, true));
-            st.dec.push(pv.getUint32(ep_frame_t.decode_us, true) / 1000);
-            st.dropped = pv.getUint32(ep_frame_t.dropped, true);
-            if (offsetUs !== null) st.lat.push((tShown - offsetUs - pts) / 1000);
-          } else if (type === EP_LOG) {
-            const line = new TextDecoder().decode(p);
-            const t = parseDisplayTiming(line);
-            if (t) o.onDisplayTiming?.(t);
-            say("goggles: " + line);
-          } else if (type === EP_INFO && len >= ep_info_t.size) {
-            const d = p[ep_info_t.decoder];
-            say(`tinkerglass: bridge v${pv.getUint32(ep_info_t.version, true)}, decoder=${["none", "software", "hardware"][d] ?? d}`);
-          }
-          buf = buf.slice(hdrLen + len);
-        }
+        for (const r of records.push(value)) onMessage(decode(r));
       }
-    } catch { /* closed */ }
+    } catch { /* closed, or a record that is not ours */ }
     if (running) stop("bridge closed the connection");
   })();
 
-  const sendPing = () => {
-    const b = new Uint8Array(ep_ping_t.size); new DataView(b.buffer).setBigUint64(ep_ping_t.t_pc_us, BigInt(nowUs()), true);
-    void send(msg(EP_PING, b));
-  };
-  const ping = setInterval(sendPing, 1000);
-  sendPing();
+  const ping = setInterval(() => void send(encode.ping(nowUs())), 1000);
+  void send(encode.ping(nowUs()));
 
-  // stream header: the hardware decoder allocates buffers from it
-  { const b = new Uint8Array(ep_stream_t.size), dv = new DataView(b.buffer);
-    dv.setUint16(ep_stream_t.width, W, true); dv.setUint16(ep_stream_t.height, H, true);
-    b[ep_stream_t.codec] = isHevc ? EP_CODEC_HEVC : EP_CODEC_H264; b[ep_stream_t.fps] = Math.min(255, fps);
-    void send(msg(EP_STREAM, b)); }
-  const setHeadTracking = (on: boolean) => { if (running) void send(msg(EP_CTRL, new Uint8Array([EP_OP_HEADTRACK, on ? 1 : 0]))); };
-  const recenter = () => { if (running) void send(msg(EP_CTRL, new Uint8Array([EP_OP_RECENTER]))); };
+  // the one message that describes the stream (the decoder allocates its buffers from it); video
+  // starts after the acknowledgement. The bridge refuses it (3) if a menu-started bridge already
+  // decodes something else.
+  const codecId = isHevc ? CODEC.HEVC : CODEC.H264;
+  const answer = new Promise<number>((ok) => waiting.set("1", ok));
+  const abandon = async (why: string) => {            // before the encoder and the stats exist
+    running = false;
+    clearInterval(ping);
+    media.getTracks().forEach(t => t.stop());
+    try { await writer.close(); } catch { /* ignore */ }
+    try { await sock!.close(); } catch { /* ignore */ }
+    throw new Error(why);
+  };
+  const version = await Promise.race([info, new Promise<number>((ok) => setTimeout(() => ok(-1), 5000))]);
+  if (version !== EP_VERSION)
+    await abandon(version < 0 ? "the bridge did not answer" : `the bridge speaks protocol ${version}, this panel ${EP_VERSION}: update the mods`);
+  void send(encode.configure("1", codecId));
+  const status = await Promise.race([answer, new Promise<number>((ok) => setTimeout(() => ok(-1), 5000))]);
+  if (status !== CONFIGURE.READY)
+    await abandon(status === CONFIGURE.UNSUPPORTED
+      ? "the bridge is already showing something else: close PC Display on the goggles and start it again"
+      : status < 0 ? "the bridge did not acknowledge the stream" : `the bridge refused the stream (status ${status})`);
+  const setHeadTracking = (on: boolean) => { if (running) void send(encode.control(CONTROL.HEADTRACK, on)); };
+  const recenter = () => { if (running) void send(encode.control(CONTROL.RECENTER)); };
   if (o.headTracking) setHeadTracking(true);
 
   // ---- encoder ----
@@ -239,12 +215,10 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
       // capture → send, if the frame timestamp is on the performance.now() clock (Chromium: yes)
       const age = t - chunk.timestamp;
       if (age > 0 && age < 500_000) st.cap.push(age / 1000);
-      const p = new Uint8Array(ep_video_t.size + chunk.byteLength);
-      const dv = new DataView(p.buffer);
-      // codec per access unit: the bridge picks its decoder from this byte, not from EP_STREAM
-      dv.setBigUint64(ep_video_t.pts_us, BigInt(t), true); p[ep_video_t.codec] = isHevc ? EP_CODEC_HEVC : EP_CODEC_H264;
-      chunk.copyTo(p.subarray(ep_video_t.size));
-      void send(msg(EP_VIDEO, p, chunk.type === "key" ? EP_FLAG_KEY : 0));
+      const au = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(au);
+      // the codec per access unit must match the acknowledged Configure, or the bridge drops us
+      void send(encode.video(t, codecId, chunk.type === "key", au));
       st.sent++; st.bytes += chunk.byteLength;
     },
     error: (e) => { if (running) stop("encoder: " + e.message); },

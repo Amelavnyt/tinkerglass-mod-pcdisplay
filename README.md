@@ -4,7 +4,7 @@ Use the DJI Goggles 3 as a PC monitor over the USB cable, with head tracking
 sent back to the PC. No drone and no Wi-Fi needed.
 
 ```
-PC ──adb forward tcp:42420──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 plane
+PC ──USB video interface (or adb forward tcp:42420)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 / GFX1
 PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
 ```
 
@@ -34,25 +34,38 @@ A PC disconnect does not end a menu-launched session: the waiting screen comes
 back and another client can connect. Log: `run/pcdisplay/bridge.log` (shown in
 the web app's Logs tab).
 
-## Wire protocol
+## Transports
 
-There is one TCP connection on 127.0.0.1:42420. Video goes PC → goggles, and
-pose and stats come back on the same socket. Every message is an 8-byte
-little-endian header (`'E' 'P' type flags u32 len`) followed by the payload.
-Protocol version 1.
+The same byte stream runs over two carriers; the bridge serves both and one client at a time:
 
-The definition is [protocol.json](protocol.json): message types (PC → goggles: VIDEO,
-PING, CTRL, STREAM; goggles → PC: POSE, PONG, LOG, FRAME, INFO), constants and the layout
-of every payload. `./tg build` turns it into [bridge/proto.h](bridge/proto.h) (with
-compile-time layout checks), [web/proto.ts](web/proto.ts) for the web app's panel, and
-eyepiece-pc's `crates/eyepiece-link/src/proto_gen.rs` (`./tg build --pc=<checkout>`; CI
-warns when that copy differs). Don't edit the generated files. Compatible changes only: new
-types, ops and flags are ignored by older peers, and structs grow only at the end.
+- **USB bulk**: the video interface of the tinkerglass USB mode (`ff/54/03`, FunctionFS function
+  `tgv`, docs/architecture.md "USB mode"). init and `tg-usbd` own the function; the bridge opens
+  its endpoint files (`ep1` host to goggles, `ep2` goggles to host) while the interface exists
+  and pumps them to a socketpair ([bridge/usb_bulk.c](bridge/usb_bulk.c)). There is no enable
+  event, so a session starts with the host's first bytes (the PC's Ping) and ends when the stream
+  breaks or is silent for 5 s.
+- **TCP** on 127.0.0.1:42420, reached with `adb forward`: the web app's panel, and a PC without
+  the USB mode.
+
+## Bridge protocol
+
+eyepiece-pc's: protobuf `Envelope` messages behind a 4-byte big-endian length (version 4).
+The schema [eyepiece-rpc.proto](eyepiece-rpc.proto) is a copy of eyepiece-pc's
+`contract/eyepiece-rpc.proto`, which defines it (documentation there: `docs/protocol/bridge.md`);
+`./tg proto --from=<eyepiece-pc checkout>` takes a new version and regenerates the nanopb code
+in [bridge/gen](bridge/gen), which is committed (`./tg build` only needs the NDK; it refuses a
+stale copy). The panel's [web/wire.ts](web/wire.ts) codes the few messages it uses by hand.
+
+A client configures the stream first (`Configure`: codec, layout, optional pane) and sends
+video after the acknowledgement. What this bridge offers (`Info.flags`): stereo (side by side),
+and, when started with `-1` (PC sessions), GFX1 panes (packed alpha, opaque) with live
+reconfiguration and pane opacity. It does **not** offer GUI alpha (the whole UI is hidden by the
+lease while the bridge runs) or retained panes (a disconnect releases everything).
 
 ## Head tracking
 
 The bridge is a client of the hub (`device/sdk/tg_hub.h`): it subscribes to the
-IMU topic while the PC asks for head tracking (`EP_OP_HEADTRACK` on) and
+IMU topic while the PC asks for head tracking (`Control` head tracking on) and
 unsubscribes when the PC turns it off or disconnects. The hub starts the MCU
 stream for its first subscriber and stops it when the last one is gone, also
 when a client dies (its socket closes). The bridge has no code of DJI's bus
