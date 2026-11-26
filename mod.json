@@ -14,12 +14,11 @@
   "firmware": ["01.00.1600"],
   "requires": ["core.display", "core.hub"],
   "default": true,
-  "capabilities": ["video plane", "hides the UI while streaming", "grabs the buttons", "USB network (RNDIS)", "head tracking"],
+  "capabilities": ["video plane", "hides the UI while streaming", "grabs the buttons", "head tracking"],
   "build": {
     "bins": {
       "pcdisplay_bridge": {
-        "src": ["bridge/pcdisplay_bridge.c", "bridge/hwdec.c", "bridge/dispout.c", "bridge/headtrack.c",
-                "bridge/rndis.c"],
+        "src": ["bridge/pcdisplay_bridge.c", "bridge/hwdec.c", "bridge/dispout.c", "bridge/headtrack.c"],
         "libs": ["dl", "m"]
       }
     }

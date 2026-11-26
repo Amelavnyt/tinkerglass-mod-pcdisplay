@@ -4,7 +4,7 @@ Use the DJI Goggles 3 as a PC monitor over the USB cable, with head tracking
 sent back to the PC. No drone and no Wi-Fi needed.
 
 ```
-PC ──adb forward tcp:42420 (or RNDIS)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 plane
+PC ──adb forward tcp:42420──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 plane
 PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
 ```
 
@@ -20,7 +20,7 @@ PC side: [eyepiece-pc](https://github.com/zuim/eyepiece-pc) (desktop capture,
 encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
 
 Status: tested on firmware 01.00.1600 (menu launch, Back exit, hardware decode,
-head tracking, RNDIS).
+head tracking).
 
 ## Usage
 

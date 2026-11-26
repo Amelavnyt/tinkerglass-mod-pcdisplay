@@ -11,7 +11,7 @@
 # ~/Android/Sdk/ndk/*. Exits with status 3 when no NDK is found.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRCS="pcdisplay_bridge.c hwdec.c dispout.c headtrack.c rndis.c"
+SRCS="pcdisplay_bridge.c hwdec.c dispout.c headtrack.c"
 # tg_hub.h (the hub's client interface) and tg_contract.h come from the SDK
 CFLAGS="-O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11 -I$HERE/../../../device/sdk"
 
