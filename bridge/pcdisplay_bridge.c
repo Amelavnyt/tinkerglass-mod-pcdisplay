@@ -1024,7 +1024,7 @@ static int take_over(void) {
 
 int main(int argc, char **argv) {
     int o;
-    while ((o = getopt(argc, argv, "p:As:c:VHb1NF:S:L:O:l:ZhU:")) != -1) {
+    while ((o = getopt(argc, argv, "p:As:c:VHb1NF:S:L:O:l:Zh")) != -1) {
         switch (o) {
         case 'p': opt_port = atoi(optarg); break;
         case 'A': opt_any_addr = 1; break;
@@ -1049,7 +1049,6 @@ int main(int argc, char **argv) {
                          &opt_hw_tune.val2c); break;
         case 'l': opt_log = optarg; break;
         case 'Z': opt_mcu_stop = 1; break;   /* only run the hub's MCU attitude stopper */
-        case 'U': break;   /* accepted and ignored: the USB network (RNDIS) is gone */
         default: usage(argv[0]); return 2;
         }
     }

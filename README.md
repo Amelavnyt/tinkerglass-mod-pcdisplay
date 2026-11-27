@@ -99,18 +99,18 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 ## Bridge options
 
 ```
--p PORT      TCP port on 127.0.0.1 (default 42420)
+-p PORT      TCP port on 127.0.0.1 (default 42420); the USB video interface is served whenever it exists
 -A           listen on all interfaces instead of loopback
+-s WxH       panel size the bridge reports (default 1920x1080)
+-c N         colour-convert threads for alpha panes (default 4)
 -V           no video (head tracking only)
 -H           no head tracking
 -Z           run the hub's MCU head-attitude stopper, then exit (recovery)
 -b           exit on Back key (menu launches)
--1           exit after the first client disconnects
+-1           exit after the first client disconnects (PC sessions; needed for GFX1 panes)
 -F N         decoder frame buffers (default 12)
 -S DIR       cache sync direction before reading frames
 -O plane[:M] scan-out on the VIDEO0 plane of VOP mask M (default plane:1; VOP0 drives both eyes)
--M           log display timing every 3 s
--Q VFP       experimental: display qsync (variable refresh)
 -L R,F,V     decoder start-config knobs
 -N           null decoder (protocol/latency test)
 -l FILE      log file (default $TG_RUN_DIR/bridge.log)
