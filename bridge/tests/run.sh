@@ -42,8 +42,11 @@ for test in reconfig before-configure wrong-codec; do
   done
   grep -q 'listening on' "$OUT/bridge.log" || { cat "$OUT/bridge.log"; exit 1; }
   port="$(sed -n 's/.*listening on [0-9.]*:\([0-9]*\).*/\1/p' "$OUT/bridge.log")"   # -p 0: the kernel's pick
+  # serving: its pid in the run dir's ready marker (core.link's Launch waits for it)
+  [ "$(cat "$TG_RUN_DIR/ready" 2>/dev/null)" = "$pid" ] || { echo "no ready marker with pid $pid" >&2; exit 1; }
   if [ "$test" = reconfig ]; then "$OUT/reconfig-test" "$port"; else "$OUT/stream-test" "$port" "$test"; fi
   wait "$pid"
+  [ ! -e "$TG_RUN_DIR/ready" ] || { echo "ready marker left after exit" >&2; exit 1; }
   trap - EXIT
 done
 

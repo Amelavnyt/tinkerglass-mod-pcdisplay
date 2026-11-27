@@ -1,8 +1,10 @@
 <script lang="ts">
   // PC Display panel: stream this computer's screen to the goggles (WebCodecs
-  // H.264/H.265 → the bridge over an ADB socket), optional head tracking.
+  // H.264/H.265 → the bridge on the USB video interface, started through the control link),
+  // optional head tracking. No ADB involved.
   import { onDestroy } from "svelte";
   import { app } from "#web/app.svelte.ts";
+  import Message from "#web/components/Message.svelte";
   import { PoseView } from "./posegfx.ts";
   import { hardwareEncoder, startStream, type StreamHandle, type StreamStats } from "./stream.ts";
 
@@ -31,7 +33,7 @@
     note = "";
     try {
       handle = await startStream({
-        adb: app.dev.adb, fps, bitrate: mbps * 1e6, codec, headTracking: head,
+        usb: app.dev.usb, fps, bitrate: mbps * 1e6, codec, headTracking: head,
         onStatus: (s) => (stats = s),
         onPose: (p) => pose?.set(p.yaw, p.pitch, p.roll),
         onLog: (l) => app.log(`pcdisplay: ${l}`),
@@ -84,7 +86,7 @@
     {/if}
   {/if}
   <canvas bind:this={canvas} width="160" height="120" class:hidden={!head || !handle} aria-label="Head pose"></canvas>
-  {#if note}<p class="small muted">{note}</p>{/if}
+  {#if note}<div class="small muted"><Message text={note} /></div>{/if}
 </div>
 
 <style>

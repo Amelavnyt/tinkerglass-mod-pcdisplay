@@ -2,22 +2,21 @@
 //
 //   getDisplayMedia → (MediaStreamTrackProcessor) VideoFrame → [GPU canvas: 16:9 + black bars]
 //   → WebCodecs VideoEncoder (H.264 High, realtime, hardware) → Annex-B
-//   → bridge protocol (./wire.ts) over adb.createSocket("tcp:42420") → pcdisplay_bridge on the goggles
+//   → bridge protocol (./wire.ts) on the goggles' USB video interface → pcdisplay_bridge
 //   → VC8000D hardware decode → zero-copy scan-out on the display's VIDEO0 plane.
+//
+// No ADB: the bridge is started through the control link (control 0, the web app's interface:
+// a Launch that core.link turns into the menu's launch request, so the bridge runs as from the
+// goggles' menu), then the stream uses the video interface (WebUSB claims per interface, so the
+// web app's ADB connection is not touched).
 //
 // The protocol is eyepiece-pc's (protobuf, version 4): the bridge sends Info, the panel answers
 // with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
-import type { Adb } from "@yume-chan/adb";
-import { CODEC, CONFIGURE, CONTROL, EP_PORT, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
-// one-shot command over ya-webadb (the panel gets the raw Adb of the web app)
-const run = (adb: Adb, cmd: string) => adb.subprocess.noneProtocol.spawnWaitText(cmd);
-
-// core.menu's launch request (contract files.launch_req): the bridge starts as from the
-// goggles' menu, in the UI's SELinux domain, so it may use the hub (head tracking)
-const LAUNCH_REQ = "/data/vendor/tinkerglass/run/menu/launch.req";
+import { connectControl, openInterface, ROLE, USB_PROTOCOL } from "#core/link.ts";
+import { CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
 
 export interface StreamOptions {
-  adb: Adb;
+  usb: USBDevice;           // the goggles (the web app's granted device)
   fps: number;              // 60 / 100 (panel runs at 100 Hz)
   bitrate: number;          // bit/s
   codec?: "h264" | "hevc";  // hevc: H.265 if the browser can encode it (else H.264); the goggles decode both in hardware
@@ -110,23 +109,29 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   try { (track as MediaStreamTrack & { contentHint: string }).contentHint = "motion"; } catch { /* ignore */ }
 
   // ---- bridge on the goggles ----
-  // Started by core.menu, as from the menu (a running bridge hands over through its lock).
-  const bridge = "PC Display's bridge";
-  const line = "pcdisplay -1";
-  const taken = await run(o.adb, `printf '%s\\n' '${line}' > ${LAUNCH_REQ}.tmp && mv -f ${LAUNCH_REQ}.tmp ${LAUNCH_REQ} && ` +
-    `i=0; while [ -e ${LAUNCH_REQ} ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${LAUNCH_REQ} ] && rm -f ${LAUNCH_REQ} && echo none; true`);
-  if (taken.includes("none")) {
+  // A session bridge (-1: exits with this stream) through the control link; a running bridge
+  // hands over through its lock. The answer comes once it serves the video interface.
+  let video: Awaited<ReturnType<typeof openInterface>>;
+  try {
+    const control = await connectControl(o.usb, 0, ROLE.WEB_APP, "tinkerglass web app");
+    try {
+      const r = await control.launch({ entry: "pcdisplay", args: ["-1"], replace: true, readyTimeoutMs: 10000 });
+      say(`tinkerglass: bridge started (pid ${r.pid})`);
+    } finally {
+      await control.close();                     // control 0 is free again for the rest of the app
+    }
+    video = await openInterface(o.usb, USB_PROTOCOL.video, "video interface");
+  } catch (e) {
     media.getTracks().forEach(t => t.stop());
-    throw new Error("the mods are not running on the goggles: start them first, then PC Display");
+    throw e;
   }
-  let sock = null as Awaited<ReturnType<Adb["createSocket"]>> | null;
-  for (let i = 0; i < 25 && !sock; i++) {
-    await new Promise(r => setTimeout(r, 200));
-    try { sock = await o.adb.createSocket(`tcp:${EP_PORT}`); } catch { /* not listening yet */ }
-  }
-  if (!sock) { media.getTracks().forEach(t => t.stop()); throw new Error(`could not connect to the PC Display bridge on tcp:${EP_PORT}`); }
-  say(`tinkerglass: connected to ${bridge}, encoder ${encName}, ${W}x${H}@${fps}, ${(o.bitrate / 1e6).toFixed(0)} Mbit/s`);
-  const writer = sock.writable.getWriter();
+  say(`tinkerglass: connected to PC Display's bridge over USB, encoder ${encName}, ${W}x${H}@${fps}, ${(o.bitrate / 1e6).toFixed(0)} Mbit/s`);
+  // one transfer at a time, in order: records must not interleave
+  let tail: Promise<void> = Promise.resolve();
+  const writer = {
+    write: (b: Uint8Array) => (tail = tail.then(() => video.send(b))),
+    close: async () => { await tail.catch(() => {}); await video.close(); },
+  };
 
   let running = true;
   let offsetUs: number | null = null, bestRtt = Infinity;
@@ -134,7 +139,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
                dropped: 0, encDropped: 0 };
   const capTs = new Map<number, number>();     // frame timestamp → performance.now() µs at encode()
 
-  const send = (b: Uint8Array) => writer.write(b).catch(e => { if (running) stop("socket: " + (e as Error).message); });
+  const send = (b: Uint8Array) => writer.write(b).catch(e => { if (running) stop("USB: " + (e as Error).message); });
 
   // ---- receive: Pong (clock sync), Frame (timings), Log, Info, acknowledgements ----
   const waiting = new Map<string, (status: number) => void>();       // request id → acknowledgement
@@ -164,16 +169,14 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   let infoSeen: ((version: number) => void) | undefined;
   const info = new Promise<number>((ok) => { infoSeen = ok; });
   (async () => {
-    const reader = sock!.readable.getReader();
     const records = new RecordReader();
     try {
       for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
+        const value = await video.recv();
         for (const r of records.push(value)) onMessage(decode(r));
       }
-    } catch { /* closed, or a record that is not ours */ }
-    if (running) stop("bridge closed the connection");
+    } catch { /* released, or a record that is not ours */ }
+    if (running) stop("the bridge's USB connection ended");
   })();
 
   const ping = setInterval(() => void send(encode.ping(nowUs())), 1000);
@@ -189,7 +192,6 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     clearInterval(ping);
     media.getTracks().forEach(t => t.stop());
     try { await writer.close(); } catch { /* ignore */ }
-    try { await sock!.close(); } catch { /* ignore */ }
     throw new Error(why);
   };
   const version = await Promise.race([info, new Promise<number>((ok) => setTimeout(() => ok(-1), 5000))]);
@@ -284,8 +286,8 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     readerAbort?.();
     media.getTracks().forEach(t => t.stop());
     try { enc.close(); } catch { /* ignore */ }
-    try { await writer.close(); } catch { /* ignore */ }
-    try { await sock!.close(); } catch { /* ignore */ }   // bridge runs with -1: exits → UI restored
+    try { await send(encode.control(CONTROL.QUIT)); } catch { /* ignore */ }   // the -1 bridge exits → UI restored
+    try { await writer.close(); } catch { /* ignore */ }   // releases the video interface
     o.onStop?.(reason);
   }
 
