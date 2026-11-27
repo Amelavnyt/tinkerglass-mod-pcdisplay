@@ -6,6 +6,8 @@
   import { PoseView } from "./posegfx.ts";
   import { hardwareEncoder, startStream, type StreamHandle, type StreamStats } from "./stream.ts";
 
+  // eyepiece-pc's default web UI address (EYEPIECE_PORT changes it there)
+  const EYEPIECE_URL = "http://127.0.0.1:4174/";
   let handle: StreamHandle | null = $state(null);
   let fps = $state(60);
   let mbps = $state(20);
@@ -46,6 +48,12 @@
 
 <div class="stack tight">
   <p class="small muted">A quick way to try it: streams a screen or window of this computer to the goggles. For daily use (lower latency, any GPU, opentrack output) use eyepiece-pc.</p>
+  <!-- A plain link, no probe: fetching 127.0.0.1 from this site would raise the browser's
+       local-network permission prompt, and eyepiece-pc only answers its own origin anyway. -->
+  <div class="row small">
+    <a class="btn" href={EYEPIECE_URL} target="_blank" rel="noopener noreferrer">Open eyepiece-pc</a>
+    <span class="muted">its web UI, when <code>eyepiece-pc --web</code> runs on this computer (<a href="https://github.com/zuim/eyepiece-pc/releases" target="_blank" rel="noopener noreferrer">get it</a>). Only one of the two can stream at a time.</span>
+  </div>
   {#if !capture && !handle}
     <div class="note warn small">
       <strong>Streaming needs a computer.</strong>
