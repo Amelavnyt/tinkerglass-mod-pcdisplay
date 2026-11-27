@@ -4,6 +4,7 @@
   // optional head tracking. No ADB involved.
   import { onDestroy } from "svelte";
   import { app } from "#web/app.svelte.ts";
+  import Message from "#web/components/Message.svelte";
   import { PoseView } from "./posegfx.ts";
   import { hardwareEncoder, startStream, type StreamHandle, type StreamStats } from "./stream.ts";
 
@@ -85,7 +86,7 @@
     {/if}
   {/if}
   <canvas bind:this={canvas} width="160" height="120" class:hidden={!head || !handle} aria-label="Head pose"></canvas>
-  {#if note}<p class="small muted">{note}</p>{/if}
+  {#if note}<div class="small muted"><Message text={note} /></div>{/if}
 </div>
 
 <style>
