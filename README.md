@@ -4,7 +4,7 @@ Use the DJI Goggles 3 as a PC monitor over the USB cable, with head tracking
 sent back to the PC. No drone and no Wi-Fi needed.
 
 ```
-PC ──adb forward tcp:42420──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 plane
+PC ──USB video interface (or adb forward tcp:42420)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 / GFX1
 PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
 ```
 
@@ -12,9 +12,15 @@ The mod adds **PC Display** to the More menu. A tap starts `pcdisplay_bridge -b`
 The bridge receives H.264/HEVC from the PC, decodes it in hardware, scans it
 out on the VIDEO0 plane below the UI, and streams the head orientation back on
 the same connection; it gets that from tinkerglass's hub (`core.hub`), which owns the
-MCU's attitude stream. While a stream is shown it holds the GUI-hide lease of
-`core.display`, which makes the UI plane transparent; if the bridge dies, the
-lease goes with it and the UI is back. The mod hooks nothing in `dji_glasses`.
+MCU's attitude stream. While it runs it holds the GUI lease of `core.display`:
+the UI is hidden, or shown at the PC's GUI opacity over the picture; if the
+bridge dies, the lease goes with it and the UI is back. The mod hooks nothing in
+`dji_glasses`.
+
+Buttons: while the UI is hidden it gets none. OK recenters head tracking while
+the PC has it on, and Back ends a bridge started from the menu. While the UI is
+shown, it gets every button except those two, and those too while its menu, a
+panel or a dialog is open.
 
 PC side: [eyepiece-pc](https://github.com/zuim/eyepiece-pc) (desktop capture,
 encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
@@ -34,25 +40,39 @@ A PC disconnect does not end a menu-launched session: the waiting screen comes
 back and another client can connect. Log: `run/pcdisplay/bridge.log` (shown in
 the web app's Logs tab).
 
-## Wire protocol
+## Transports
 
-There is one TCP connection on 127.0.0.1:42420. Video goes PC → goggles, and
-pose and stats come back on the same socket. Every message is an 8-byte
-little-endian header (`'E' 'P' type flags u32 len`) followed by the payload.
-Protocol version 1.
+The same byte stream runs over two carriers; the bridge serves both and one client at a time:
 
-The definition is [protocol.json](protocol.json): message types (PC → goggles: VIDEO,
-PING, CTRL, STREAM; goggles → PC: POSE, PONG, LOG, FRAME, INFO), constants and the layout
-of every payload. `./tg build` turns it into [bridge/proto.h](bridge/proto.h) (with
-compile-time layout checks), [web/proto.ts](web/proto.ts) for the web app's panel, and
-eyepiece-pc's `crates/eyepiece-link/src/proto_gen.rs` (`./tg build --pc=<checkout>`; CI
-warns when that copy differs). Don't edit the generated files. Compatible changes only: new
-types, ops and flags are ignored by older peers, and structs grow only at the end.
+- **USB bulk**: the video interface of the tinkerglass USB mode (`ff/54/03`, FunctionFS function
+  `tgv`, docs/architecture.md "USB mode"). init and `tg-usbd` own the function; the bridge opens
+  its endpoint files (`ep1` host to goggles, `ep2` goggles to host) while the interface exists
+  and pumps them to a socketpair ([bridge/usb_bulk.c](bridge/usb_bulk.c)). There is no enable
+  event, so a session starts with the host's first bytes (the PC's Ping) and ends when the stream
+  breaks or is silent for 5 s.
+- **TCP** on 127.0.0.1:42420, reached with `adb forward`: the web app's panel, and a PC without
+  the USB mode.
+
+## Bridge protocol
+
+eyepiece-pc's: protobuf `Envelope` messages behind a 4-byte big-endian length (version 4).
+The schema [eyepiece-rpc.proto](eyepiece-rpc.proto) is a copy of eyepiece-pc's
+`contract/eyepiece-rpc.proto`, which defines it (documentation there: `docs/protocol/bridge.md`);
+`./tg proto --from=<eyepiece-pc checkout>` takes a new version and regenerates the nanopb code
+in [bridge/gen](bridge/gen), which is committed (`./tg build` only needs the NDK; it refuses a
+stale copy). The panel's [web/wire.ts](web/wire.ts) codes the few messages it uses by hand.
+
+A client configures the stream first (`Configure`: codec, layout, optional pane) and sends
+video after the acknowledgement. What this bridge offers (`Info.flags`): stereo (side by side),
+and, when started with `-1` (PC sessions), GFX1 panes (packed alpha, opaque) with live
+reconfiguration and pane opacity; and GUI alpha (`GuiAlpha`: the UI's opacity over the picture,
+through `core.display`'s lease) whenever it holds the lease. Nothing outlives a connection: a
+disconnect releases the stream, the pane and the GUI opacity.
 
 ## Head tracking
 
 The bridge is a client of the hub (`device/sdk/tg_hub.h`): it subscribes to the
-IMU topic while the PC asks for head tracking (`EP_OP_HEADTRACK` on) and
+IMU topic while the PC asks for head tracking (`Control` head tracking on) and
 unsubscribes when the PC turns it off or disconnects. The hub starts the MCU
 stream for its first subscriber and stops it when the last one is gone, also
 when a client dies (its socket closes). The bridge has no code of DJI's bus
@@ -86,18 +106,18 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 ## Bridge options
 
 ```
--p PORT      TCP port on 127.0.0.1 (default 42420)
+-p PORT      TCP port on 127.0.0.1 (default 42420); the USB video interface is served whenever it exists
 -A           listen on all interfaces instead of loopback
+-s WxH       panel size the bridge reports (default 1920x1080)
+-c N         colour-convert threads for alpha panes (default 4)
 -V           no video (head tracking only)
 -H           no head tracking
 -Z           run the hub's MCU head-attitude stopper, then exit (recovery)
 -b           exit on Back key (menu launches)
--1           exit after the first client disconnects
+-1           exit after the first client disconnects (PC sessions; needed for GFX1 panes)
 -F N         decoder frame buffers (default 12)
 -S DIR       cache sync direction before reading frames
 -O plane[:M] scan-out on the VIDEO0 plane of VOP mask M (default plane:1; VOP0 drives both eyes)
--M           log display timing every 3 s
--Q VFP       experimental: display qsync (variable refresh)
 -L R,F,V     decoder start-config knobs
 -N           null decoder (protocol/latency test)
 -l FILE      log file (default $TG_RUN_DIR/bridge.log)
