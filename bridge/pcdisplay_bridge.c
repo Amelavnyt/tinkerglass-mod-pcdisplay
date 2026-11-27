@@ -8,7 +8,7 @@
  *   PC ◄── head pose / frame stats ── pcdisplay_bridge ◄── MCU head attitude (hub, 100 Hz)
  *
  * Started from the More menu (tinkerglass core.menu) or by a launch request (the PC app and the
- * web app through the control link, `tg open pcdisplay`): the same way, the same binary. Once it
+ * web app through the control link, `tg dev open pcdisplay`): the same way, the same binary. Once it
  * serves the video interface it writes its pid to $TG_RUN_DIR/ready (core.link answers a Launch
  * then). A TCP listener (-p) is for host tests only. While a stream is shown it holds
  * the GUI-hide lease of core.display. Writes only its run dir ($TG_RUN_DIR, default

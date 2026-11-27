@@ -74,8 +74,8 @@ browser sends a captured frame only when the screen changed, at most at its refr
 eyepiece-pc's: protobuf `Envelope` messages behind a 4-byte big-endian length (version 4).
 The schema [eyepiece-rpc.proto](eyepiece-rpc.proto) is a copy of eyepiece-pc's
 `contract/eyepiece-rpc.proto`, which defines it (documentation there: `docs/protocol/bridge.md`);
-`./tg proto --from=<eyepiece-pc checkout>` takes a new version and regenerates the nanopb code
-in [bridge/gen](bridge/gen), which is committed (`./tg build` only needs the NDK; it refuses a
+`./tg dev proto --from=<eyepiece-pc checkout>` takes a new version and regenerates the nanopb code
+in [bridge/gen](bridge/gen), which is committed (`./tg dev build` only needs the NDK; it refuses a
 stale copy). The panel's [web/wire.ts](web/wire.ts) codes the few messages it uses by hand.
 
 A client configures the stream first (`Configure`: codec, layout, optional pane) and sends
@@ -141,7 +141,7 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 
 ## Build
 
-Part of `./tg build`. The standalone script builds the binary alone, or an
+Part of `./tg dev build`. The standalone script builds the binary alone, or an
 x86-64 version for protocol tests on the PC:
 
 ```sh

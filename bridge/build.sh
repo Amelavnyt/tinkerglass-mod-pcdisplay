@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Host build of pcdisplay_bridge (x86-64 Linux) for the protocol tests: device features fail
-# soft, -N is the null decoder. The goggles' build is `./tg build --only=pcdisplay`.
+# soft, -N is the null decoder. The goggles' build is `./tg dev build --only=pcdisplay`.
 #
 #   ./build.sh [OUTDIR]        -> OUTDIR/pcdisplay_bridge_host   (default OUTDIR: ./out)
 #
-# Needs gcc (HOST_CC overrides). The protobuf code is the committed one in gen/ (./tg proto).
+# Needs gcc (HOST_CC overrides). The protobuf code is the committed one in gen/ (./tg dev proto).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$HERE/../../.."
