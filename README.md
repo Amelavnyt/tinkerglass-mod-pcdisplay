@@ -4,7 +4,7 @@ Use the DJI Goggles 3 as a PC monitor over the USB cable, with head tracking
 sent back to the PC. No drone and no Wi-Fi needed.
 
 ```
-PC ──USB video interface (or adb forward tcp:42420)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 / GFX1
+PC ──USB video interface──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 / GFX1
 PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
 ```
 
@@ -122,7 +122,7 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 ## Bridge options
 
 ```
--p PORT      TCP port on 127.0.0.1 (default 42420); the USB video interface is served whenever it exists
+-p PORT      also listen on TCP 127.0.0.1:PORT, for the host tests (0: a free port); without it USB only
 -A           listen on all interfaces instead of loopback
 -s WxH       panel size the bridge reports (default 1920x1080)
 -c N         colour-convert threads for alpha panes (default 4)
