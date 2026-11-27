@@ -37,10 +37,6 @@ void dispout_stereo_off(void);
 void dispout_reset_stale_3d(void);
 int  hwdec_hal_init(void);
 
-/* rndis.c — USB network (RNDIS + DHCP) next to adb; 0 = active */
-int rndis_setup(void);
-#define RNDIS_ADDR "192.168.60.2"
-
 /* headtrack.c — head attitude from tinkerglass's hub (core.hub, IMU provider, 100 Hz). A client
  * thread subscribes while head tracking is enabled; no DJI bus code in the bridge.         */
 typedef void (*pose_cb_t)(float yaw, float pitch, float roll);   /* degrees */

@@ -5,10 +5,10 @@
  * pcdisplay_bridge on the goggles. The only definition: `./tg build` writes bridge/proto.h,
  * web/proto.ts and the Rust module eyepiece-pc keeps in crates/eyepiece-link/src/proto_gen.rs
  * (`./tg build --pc=<checkout>`). One TCP connection, carried over USB by `adb forward
- * tcp:42420 tcp:42420` (or the goggles' USB network); video goes PC to goggles, head pose and
- * stats come back on the same socket. Every message: an ep_hdr_t + payload. All little-endian,
- * structs packed. Changes stay compatible: new message types, ops and flags are ignored by
- * older peers, struct fields only grow at the end (receivers check the length).
+ * tcp:42420 tcp:42420`; video goes PC to goggles, head pose and stats come back on the same
+ * socket. Every message: an ep_hdr_t + payload. All little-endian, structs packed. Changes stay
+ * compatible: new message types, ops and flags are ignored by older peers, struct fields only
+ * grow at the end (receivers check the length).
  */
 #ifndef TG_PROTO_H
 #define TG_PROTO_H
