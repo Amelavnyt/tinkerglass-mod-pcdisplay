@@ -1195,6 +1195,8 @@ int main(int argc, char **argv) {
         close(ls);
         ls = g_ls = -1;
     } else {
+        socklen_t al = sizeof(addr);   /* -p 0: the port the kernel picked (tests) */
+        if (getsockname(ls, (struct sockaddr *)&addr, &al) == 0) opt_port = ntohs(addr.sin_port);
         vlog("listening on %s:%d", opt_any_addr ? "0.0.0.0" : "127.0.0.1", opt_port);
     }
 
