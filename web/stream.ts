@@ -1,9 +1,9 @@
 // stream.ts — PC Display from the browser: a low-latency stream to the goggles over USB.
 //
 //   getDisplayMedia → (MediaStreamTrackProcessor) VideoFrame → [GPU canvas: 16:9 + black bars]
-//   → WebCodecs VideoEncoder (H.264 High, realtime, hardware) → Annex-B
-//   → bridge protocol (./wire.ts) on the goggles' USB video interface → pcdisplay_bridge
-//   → VC8000D hardware decode → zero-copy scan-out on the display's VIDEO0 plane.
+//   → WebCodecs VideoEncoder (H.264/H.265, realtime; ./encoder.ts picks the configuration)
+//   → Annex-B → bridge protocol (./wire.ts) on the goggles' USB video interface
+//   → pcdisplay_bridge → VC8000D hardware decode → zero-copy scan-out on the display's VIDEO0 plane.
 //
 // No ADB: the bridge is started through the control link (control 0, the web app's interface:
 // a Launch that core.link turns into the menu's launch request, so the bridge runs as from the
@@ -13,28 +13,48 @@
 // The protocol is eyepiece-pc's (protobuf, version 4): the bridge sends Info, the panel answers
 // with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
 import { connectControl, openInterface, ROLE, USB_PROTOCOL } from "#core/link.ts";
+import { describe, pairName, refusal, select, type AccelPref, type Candidate, type CodecPref, type Probe, type Selection, type Want } from "./encoder.ts";
 import { CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
+
+// always the panel size: the goggles have no scaler (a smaller stream would be a small picture
+// in the middle); the capture is scaled to fit on the PC (canvas below)
+export const W = 1920, H = 1080;
 
 export interface StreamOptions {
   usb: USBDevice;           // the goggles (the web app's granted device)
   fps: number;              // 60 / 100 (panel runs at 100 Hz)
   bitrate: number;          // bit/s
-  codec?: "h264" | "hevc";  // hevc: H.265 if the browser can encode it (else H.264); the goggles decode both in hardware
+  codec: CodecPref;         // an explicit codec is honoured or refused; only "auto" falls back
+  accel: AccelPref;         // hardware / software encoder, same rule
   gopSeconds?: number;      // keyframe interval (default 2 s)
   headTracking?: boolean;   // MCU head orientation (Pose → onPose); off by default, setHeadTracking() later
   onPose?: (p: Pose) => void;
   onStatus?: (s: StreamStats) => void;
+  onEncoder?: (e: ActualEncoder) => void;   // once the encoder runs
   onLog?: (line: string) => void;
   onStop?: (reason: string) => void;
 }
 
+/** The encoder that runs: the configuration it accepted and what its output says. */
+export interface ActualEncoder {
+  candidate: Candidate;
+  summary: string;          // one line for the panel (./encoder.ts describe)
+  codecString: string;      // from the encoder's first output (decoderConfig), else the configured one
+  width: number; height: number;   // coded size from that output, else the configured one
+}
+
 export interface StreamStats {
-  fps: number; mbps: number;
+  fps: number;                                      // encoded and sent, per second
+  captureFps: number;                               // frames the screen capture delivered, per second
+  trackFps: number | null;                          // the capture track's frame-rate setting
+  source: string;                                   // captured size ("2560x1440"), before scaling
+  mbps: number;
   sendToShownP50: number; sendToShownP95: number;   // ms, PC send → goggles display push
   captureToSendP50: number | null;                  // ms, capture → encoded+sent (if timestamps usable)
   encodeP50: number;                                // ms, frame into encoder → chunk out
   decodeP50: number;                                // ms, on the goggles
-  dropped: number; encDropped: number;
+  dropped: number;                                  // on the goggles (cumulative)
+  encDropped: number;                               // not encoded because the encoder was busy, this interval
   encoder: string;
 }
 
@@ -56,57 +76,116 @@ const pct = (v: number[], q: number) => {
 };
 const nowUs = () => Math.round(performance.now() * 1000);
 
-// Codec strings to try, best first. The goggles decode all of them in hardware; a browser's
-// hardware encoder often offers only some profiles or levels (High 5.1 is needed above
-// ~64 fps at 1080p, level 4.x is fine at 60).
-const HEVC = ["hvc1.1.6.L153.B0", "hvc1.1.6.L123.B0"];
-const H264 = ["avc1.640033", "avc1.64002A", "avc1.4D402A", "avc1.42E02A"];
+/** VideoEncoder.isConfigSupported; false where WebCodecs is missing. */
+export const browserProbe: Probe = async (config) =>
+  typeof VideoEncoder !== "undefined" && !!(await VideoEncoder.isConfigSupported(config)).supported;
 
-/** The first configuration this browser can encode in hardware at 1080p, or null. */
-async function hardwareConfig(fps: number, bitrate: number, hevc: boolean): Promise<{ cfg: VideoEncoderConfig; isHevc: boolean } | null> {
-  if (typeof window === "undefined" || !("VideoEncoder" in window)) return null;
-  const tries: [string, boolean][] = [...(hevc ? HEVC.map((c) => [c, true] as [string, boolean]) : []), ...H264.map((c) => [c, false] as [string, boolean])];
-  for (const [codec, isHevc] of tries) {
-    const cfg = {
-      codec, width: 1920, height: 1080, bitrate, framerate: fps, latencyMode: "realtime", bitrateMode: "constant",
-      hardwareAcceleration: "prefer-hardware", ...(isHevc ? { hevc: { format: "annexb" } } : { avc: { format: "annexb" } }),
-    } as VideoEncoderConfig;
-    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return { cfg, isHevc }; } catch { /* unknown codec string */ }
-  }
-  return null;
+/** What the browser confirms for these choices at the panel size (no encoder is opened). */
+export function probeEncoders(fps: number, bitrate: number, codec: CodecPref, accel: AccelPref): Promise<Selection> {
+  return select({ codec, accel, fps, bitrate, width: W, height: H }, browserProbe);
 }
 
-/** "H.265" / "H.264" when this browser can encode 1080p in hardware, else null. */
-export async function hardwareEncoder(fps = 60): Promise<string | null> {
-  const r = await hardwareConfig(fps, 20e6, true);
-  return r ? (r.isHevc ? "H.265" : "H.264") : null;
+/** This page's display refresh rate (requestAnimationFrame over ~0.5 s), or null if hidden. */
+export function measureRefresh(ms = 500): Promise<number | null> {
+  return new Promise((ok) => {
+    if (typeof requestAnimationFrame === "undefined" || document.hidden) return ok(null);
+    let n = 0, t0 = 0;
+    const tick = (t: number) => {
+      if (!t0) t0 = t;
+      else n++;
+      if (t - t0 < ms) requestAnimationFrame(tick);
+      else ok(n > 5 ? Math.round(n / ((t - t0) / 1000)) : null);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+type Route = { chunk?: (ch: EncodedVideoChunk) => void; error?: (e: Error) => void };
+
+/** Configure an encoder and check it with one black frame (catches what the probe can't). */
+async function openEncoder(c: Candidate, route: Route):
+    Promise<{ enc: VideoEncoder; actual: Pick<ActualEncoder, "codecString" | "width" | "height"> }> {
+  let first: ((m: EncodedVideoChunkMetadata | undefined) => void) | undefined;
+  let failed: ((e: Error) => void) | undefined;
+  const enc = new VideoEncoder({
+    output: (ch, meta) => { if (first) { first(meta); first = undefined; } else route.chunk?.(ch); },
+    error: (e) => { if (failed) failed(e); else route.error?.(e); },
+  });
+  try {
+    const meta = await new Promise<EncodedVideoChunkMetadata | undefined>((ok, fail) => {
+      first = ok; failed = fail;
+      setTimeout(() => fail(new Error("no output within 3 s")), 3000);
+      enc.configure(c.config);
+      const canvas = new OffscreenCanvas(W, H);
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+      const f = new VideoFrame(canvas, { timestamp: 0 });
+      enc.encode(f, { keyFrame: true });
+      f.close();
+    });
+    failed = undefined;
+    const d = meta?.decoderConfig;
+    return { enc, actual: { codecString: d?.codec ?? c.config.codec, width: d?.codedWidth ?? W, height: d?.codedHeight ?? H } };
+  } catch (e) {
+    failed = undefined; first = undefined;
+    try { enc.close(); } catch { /* ignore */ }
+    throw e;
+  }
 }
 
 export async function startStream(o: StreamOptions): Promise<StreamHandle> {
-  // always the panel size: the goggles have no scaler (a smaller stream would be a small
-  // picture in the middle); the capture is scaled to fit on the PC (canvas below)
-  const W = 1920, H = 1080, fps = o.fps;
+  const fps = o.fps;
   const gop = Math.max(1, Math.round((o.gopSeconds ?? 2) * fps));
   const say = (s: string) => o.onLog?.(s);
 
   if (!("VideoEncoder" in window)) throw new Error("WebCodecs VideoEncoder not available (use Chrome/Chromium)");
 
-  // ---- encoder config: realtime, hardware only (the first profile/level the browser offers) ----
-  // A software encoder can't keep up with 1080p at these rates (latency, CPU, heat on
-  // laptops), so the browser path needs a hardware encoder; eyepiece-pc covers everything else.
-  const found = await hardwareConfig(fps, o.bitrate, o.codec === "hevc");
-  if (!found) throw new Error(`this browser has no hardware video encoder for ${W}x${H} at ${fps} fps (check chrome://gpu); use eyepiece-pc instead`);
-  const { cfg, isHevc } = found;
-  if (o.codec === "hevc" && !isHevc) say("H.265 encoding not supported by this browser, using H.264");
-  const encName = `${isHevc ? "H.265" : "H.264"} hardware`;
+  // ---- encoder: the explicit codec and encoder, or Auto's first that works ----
+  // (before the screen picker: a refusal should not cost the user a share dialog)
+  const want: Want = { codec: o.codec, accel: o.accel, fps, bitrate: o.bitrate, width: W, height: H };
+  const sel = await select(want, browserProbe);
+  for (const [c, a] of sel.refused) say(`encoder: ${pairName(c, a)} not confirmed by the browser`);
+  if (!sel.candidates.length) throw new Error(refusal(want, sel.refused));
+  const route: Route = {};
+  let opened: { enc: VideoEncoder; actual: ActualEncoder } | undefined;
+  const failures: string[] = [];
+  for (const c of sel.candidates) {
+    try {
+      const r = await openEncoder(c, route);
+      opened = { enc: r.enc, actual: { candidate: c, summary: describe(c, want), ...r.actual } };
+      break;
+    } catch (e) {
+      // confirmed but not working: Auto tries its next choice; an explicit choice has only this one
+      const msg = `${pairName(c.codec, c.accel)} (${c.config.codec}) did not start: ${(e as Error).message}`;
+      failures.push(msg);
+      say("encoder: " + msg);
+    }
+  }
+  if (!opened)
+    throw new Error(failures.join("; ") + (want.codec === "auto" && want.accel === "auto" ? "; use eyepiece-pc" : "; choose Auto or another codec/encoder"));
+  const { enc: encoder, actual } = opened;
+  const cand = actual.candidate;
+  const encName = pairName(cand.codec, cand.accel);
+  say(`encoder: ${actual.summary}; first output ${actual.codecString} ${actual.width}x${actual.height}`);
+  o.onEncoder?.(actual);
 
   // ---- capture (user picks screen/window) ----
-  const media = await navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: fps, max: fps }, width: { ideal: W }, height: { ideal: H } } as MediaTrackConstraints,
-    audio: false,
-  });
+  let media: MediaStream;
+  try {
+    media = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: fps, max: fps }, width: { ideal: W }, height: { ideal: H } } as MediaTrackConstraints,
+      audio: false,
+    });
+  } catch (e) {
+    try { encoder.close(); } catch { /* ignore */ }
+    throw e;
+  }
   const track = media.getVideoTracks()[0];
   try { (track as MediaStreamTrack & { contentHint: string }).contentHint = "motion"; } catch { /* ignore */ }
+  const trackFps = () => track.getSettings().frameRate ?? null;
+  // Chromium sends a captured frame only when the screen changed, so the capture rate is at most
+  // the shared screen's refresh rate (a 60 Hz monitor gives 60 fps in the 100 fps mode)
+  say(`capture: track frame rate ${trackFps() ?? "?"} (asked for ${fps})`);
 
   // ---- bridge on the goggles ----
   // A session bridge (-1: exits with this stream) through the control link; a running bridge
@@ -123,6 +202,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     video = await openInterface(o.usb, USB_PROTOCOL.video, "video interface");
   } catch (e) {
     media.getTracks().forEach(t => t.stop());
+    try { encoder.close(); } catch { /* ignore */ }
     throw e;
   }
   say(`tinkerglass: connected to PC Display's bridge over USB, encoder ${encName}, ${W}x${H}@${fps}, ${(o.bitrate / 1e6).toFixed(0)} Mbit/s`);
@@ -135,8 +215,8 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
 
   let running = true;
   let offsetUs: number | null = null, bestRtt = Infinity;
-  const st = { sent: 0, bytes: 0, lat: [] as number[], cap: [] as number[], enc: [] as number[], dec: [] as number[],
-               dropped: 0, encDropped: 0 };
+  const st = { sent: 0, bytes: 0, captured: 0, lat: [] as number[], cap: [] as number[], enc: [] as number[], dec: [] as number[],
+               dropped: 0, encDropped: 0, source: "" };
   const capTs = new Map<number, number>();     // frame timestamp → performance.now() µs at encode()
 
   const send = (b: Uint8Array) => writer.write(b).catch(e => { if (running) stop("USB: " + (e as Error).message); });
@@ -185,12 +265,13 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   // the one message that describes the stream (the decoder allocates its buffers from it); video
   // starts after the acknowledgement. The bridge refuses it (3) if a menu-started bridge already
   // decodes something else.
-  const codecId = isHevc ? CODEC.HEVC : CODEC.H264;
+  const codecId = cand.codec === "hevc" ? CODEC.HEVC : CODEC.H264;
   const answer = new Promise<number>((ok) => waiting.set("1", ok));
-  const abandon = async (why: string) => {            // before the encoder and the stats exist
+  const abandon = async (why: string) => {            // before the stats exist
     running = false;
     clearInterval(ping);
     media.getTracks().forEach(t => t.stop());
+    try { encoder.close(); } catch { /* ignore */ }
     try { await writer.close(); } catch { /* ignore */ }
     throw new Error(why);
   };
@@ -207,25 +288,22 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   const recenter = () => { if (running) void send(encode.control(CONTROL.RECENTER)); };
   if (o.headTracking) setHeadTracking(true);
 
-  // ---- encoder ----
-  const enc = new VideoEncoder({
-    output: (chunk) => {
-      const t = nowUs();
-      const tIn = capTs.get(chunk.timestamp);
-      capTs.delete(chunk.timestamp);
-      if (tIn !== undefined) st.enc.push((t - tIn) / 1000);
-      // capture → send, if the frame timestamp is on the performance.now() clock (Chromium: yes)
-      const age = t - chunk.timestamp;
-      if (age > 0 && age < 500_000) st.cap.push(age / 1000);
-      const au = new Uint8Array(chunk.byteLength);
-      chunk.copyTo(au);
-      // the codec per access unit must match the acknowledged Configure, or the bridge drops us
-      void send(encode.video(t, codecId, chunk.type === "key", au));
-      st.sent++; st.bytes += chunk.byteLength;
-    },
-    error: (e) => { if (running) stop("encoder: " + e.message); },
-  });
-  enc.configure(cfg);
+  // ---- encoder output → goggles ----
+  route.chunk = (chunk) => {
+    const t = nowUs();
+    const tIn = capTs.get(chunk.timestamp);
+    capTs.delete(chunk.timestamp);
+    if (tIn !== undefined) st.enc.push((t - tIn) / 1000);
+    // capture → send, if the frame timestamp is on the performance.now() clock (Chromium: yes)
+    const age = t - chunk.timestamp;
+    if (age > 0 && age < 500_000) st.cap.push(age / 1000);
+    const au = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(au);
+    // the codec per access unit must match the acknowledged Configure, or the bridge drops us
+    void send(encode.video(t, codecId, chunk.type === "key", au));
+    st.sent++; st.bytes += chunk.byteLength;
+  };
+  route.error = (e) => { if (running) stop("encoder: " + e.message); };
 
   // ---- frames: 16:9 + black bars on a GPU canvas when the source isn't W×H ----
   const canvas = new OffscreenCanvas(W, H);
@@ -233,7 +311,9 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   let n = 0;
   const encodeFrame = (f: VideoFrame) => {
     if (!running) { f.close(); return; }
-    if (enc.encodeQueueSize > 1) { st.encDropped++; f.close(); return; }   // never queue: drop
+    st.captured++;
+    st.source = `${f.displayWidth}x${f.displayHeight}`;
+    if (encoder.encodeQueueSize > 1) { st.encDropped++; f.close(); return; }   // never queue: drop
     let frame = f;
     if (f.displayWidth !== W || f.displayHeight !== H) {
       const s = Math.min(W / f.displayWidth, H / f.displayHeight);
@@ -244,7 +324,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
       f.close();
     }
     capTs.set(frame.timestamp, nowUs());
-    enc.encode(frame, { keyFrame: n++ % gop === 0 });
+    encoder.encode(frame, { keyFrame: n++ % gop === 0 });
     frame.close();
   };
 
@@ -257,6 +337,9 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
       try { for (;;) { const { value, done } = await r.read(); if (done) break; encodeFrame(value); } } catch { /* stopped */ }
     })();
   } else {
+    // without MediaStreamTrackProcessor: one frame per repaint of a video element, so at most
+    // this PC's display refresh rate
+    say("capture: no MediaStreamTrackProcessor in this browser, frames are taken at the page's refresh rate");
     const v = document.createElement("video");
     v.srcObject = media; v.muted = true; await v.play();
     const cb = () => { if (!running) return; encodeFrame(new VideoFrame(v, { timestamp: nowUs() })); v.requestVideoFrameCallback(cb); };
@@ -265,17 +348,18 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   track.addEventListener("ended", () => stop("screen share ended"));
 
   // ---- stats ----
-  let tLast = performance.now(), sentLast = 0, bytesLast = 0;
+  let tLast = performance.now(), sentLast = 0, bytesLast = 0, capLast = 0, encDropLast = 0;
   const statT = setInterval(() => {
     const t = performance.now(), dt = (t - tLast) / 1000;
     o.onStatus?.({
-      fps: (st.sent - sentLast) / dt, mbps: (st.bytes - bytesLast) * 8 / dt / 1e6,
+      fps: (st.sent - sentLast) / dt, captureFps: (st.captured - capLast) / dt, trackFps: trackFps(), source: st.source,
+      mbps: (st.bytes - bytesLast) * 8 / dt / 1e6,
       sendToShownP50: pct(st.lat, 0.5), sendToShownP95: pct(st.lat, 0.95),
       captureToSendP50: st.cap.length ? pct(st.cap, 0.5) : null,
       encodeP50: pct(st.enc, 0.5), decodeP50: pct(st.dec, 0.5),
-      dropped: st.dropped, encDropped: st.encDropped, encoder: encName,
+      dropped: st.dropped, encDropped: st.encDropped - encDropLast, encoder: encName,
     });
-    tLast = t; sentLast = st.sent; bytesLast = st.bytes;
+    tLast = t; sentLast = st.sent; bytesLast = st.bytes; capLast = st.captured; encDropLast = st.encDropped;
     st.lat = []; st.cap = []; st.enc = []; st.dec = [];
   }, 3000);
 
@@ -285,7 +369,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     clearInterval(ping); clearInterval(statT);
     readerAbort?.();
     media.getTracks().forEach(t => t.stop());
-    try { enc.close(); } catch { /* ignore */ }
+    try { encoder.close(); } catch { /* ignore */ }
     try { await send(encode.control(CONTROL.QUIT)); } catch { /* ignore */ }   // the -1 bridge exits → UI restored
     try { await writer.close(); } catch { /* ignore */ }   // releases the video interface
     o.onStop?.(reason);

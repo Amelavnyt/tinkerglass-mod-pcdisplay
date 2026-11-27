@@ -46,6 +46,19 @@ request, so the bridge runs as from the menu) and stream once core.link answers 
 That bridge ends with the session: at the client's `Quit`, when the stream breaks, or when no
 client came within 20 s.
 
+The web app's panel encodes with WebCodecs. Codec (H.264, H.265) and encoder (hardware,
+software) are used as chosen or refused with the reason; only **Auto** falls back (H.265 before
+H.264, hardware before software) and the panel names what it picked. Before a stream it asks the
+browser (`isConfigSupported`) for the chosen pair with several profiles, levels, CBR/VBR and
+frame-rate hints (stream rate, 60, 30): Chromium refuses a hardware configuration above the
+frame rate the platform encoder advertises (VA-API: 30, Media Foundation without a driver-reported
+rate: 30), whatever the encoder manages; frames still go at the capture rate then, and the
+measured bit rate shows how the rate control copes with the low hint (not yet tried on such a PC).
+While streaming it shows the encoder that runs and the measured capture and encode rates. The
+browser sends a captured frame only when the screen changed, at most at its refresh rate, so a
+60 Hz monitor gives 60 fps in the 100 fps mode. Logic and tests: [web/encoder.ts](web/encoder.ts),
+[test/encoder.test.ts](test/encoder.test.ts).
+
 ## Transport
 
 - **USB bulk**: the video interface of the tinkerglass USB mode (`ff/54/03`, FunctionFS function
