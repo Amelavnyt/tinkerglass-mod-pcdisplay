@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include "eyepiece-rpc.pb.h"
 
-#define EP_PORT        42420
 #define EP_VERSION     4        /* bridge protocol version (Info.version) */
 #define EP_MAX_PAYLOAD (4u << 20)   /* largest encoded Envelope */
 #define EP_SBS_EYE_W 1280

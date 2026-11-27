@@ -3,12 +3,14 @@
  * pcdisplay_bridge — goggles side of the PC Display mod (DJI Goggles 3 as a USB PC display
  * with head tracking).
  *
- *   PC ──USB bulk (video interface) or adb forward tcp:42420──► pcdisplay_bridge ──► hw decode
+ *   PC ──USB bulk (tinkerglass video interface)──► pcdisplay_bridge ──► hw decode
  *                                                        ──► VIDEO0 plane / GFX1 pane
  *   PC ◄── head pose / frame stats ── pcdisplay_bridge ◄── MCU head attitude (hub, 100 Hz)
  *
- * Started from the More menu (tinkerglass core.menu) or by a launch request (`tg open
- * pcdisplay`, the PC app): the same way, the same binary. While a stream is shown it holds
+ * Started from the More menu (tinkerglass core.menu) or by a launch request (the PC app and the
+ * web app through the control link, `tg open pcdisplay`): the same way, the same binary. Once it
+ * serves the video interface it writes its pid to $TG_RUN_DIR/ready (core.link answers a Launch
+ * then). A TCP listener (-p) is for host tests only. While a stream is shown it holds
  * the GUI-hide lease of core.display. Writes only its run dir ($TG_RUN_DIR, default
  * tinkerglass's run/pcdisplay); never touches partitions, /system or /vendor. The bridge
  * protocol is the one of eyepiece-pc (docs there; schema: eyepiece-rpc.proto next to this mod).
@@ -40,7 +42,7 @@
 #include "waiting_h264.h"
 
 /* ---- options ------------------------------------------------------------ */
-static int  opt_port = EP_PORT;
+static int  opt_port = -1;          /* -p: TCP for host tests; normal use is USB only */
 static int  opt_fb_w = 1920, opt_fb_h = 1080;
 static int  opt_cvt_threads = 4;
 static int  opt_video = 1, opt_headtrack = 1, opt_back = 0, opt_once = 0, opt_mcu_stop = 0;
@@ -51,6 +53,7 @@ static int  opt_hw_frames_set;
 static int  opt_direct = 1;  /* -O VOP mask (VOP0 drives both eyes via DSI2DSI) */
 static hwdec_tune_t opt_hw_tune = { .no_reorder = 1 };
 static const char *opt_log = NULL;   /* default: tmp_path("bridge.log") */
+#define FIRST_CLIENT_S 20            /* -1: the PC connects within a second after its Launch */
 
 #if defined(__ANDROID__)
 static int g_restore_arhome;
@@ -1012,8 +1015,10 @@ static void on_signal(int sig) { (void)sig; g_exit = 1; }
 /* On a crash, hand the display back: without the lease file core.display shows the GUI plane
  * again. Only async-signal-safe calls here.                               */
 static char g_flag_path[256];
+static char g_ready_path[256];
 static void on_crash(int sig) {
     if (g_flag_path[0]) unlink(g_flag_path);
+    if (g_ready_path[0]) unlink(g_ready_path);   /* a newer bridge can't have written it yet: it waits for our lock */
     dispout_stereo_off();         /* nor in the 3D timing */
     signal(sig, SIG_DFL);
     raise(sig);
@@ -1022,16 +1027,17 @@ static void on_crash(int sig) {
 static void usage(const char *a0) {
     fprintf(stderr,
         "usage: %s [options]\n"
-        "  -p PORT     TCP port on 127.0.0.1 (default %d; PC: adb forward tcp:%d tcp:%d). The USB\n"
-        "              video interface of the tinkerglass USB mode is served whenever it exists\n"
-        "  -A          listen on all interfaces (e.g. Wi-Fi) instead of loopback\n"
+        "  -p PORT     also listen on TCP 127.0.0.1:PORT (host tests; 0 = any free port). Without it\n"
+        "              only the USB video interface of the tinkerglass USB mode is served\n"
+        "  -A          with -p: listen on all interfaces instead of loopback\n"
         "  -s WxH      panel size the bridge reports (default 1920x1080)\n"
         "  -c N        colour-convert threads for alpha panes (default 4)\n"
         "  -V          no video (head tracking only)\n"
         "  -H          no head tracking\n"
         "  -Z          run the hub's MCU head-attitude stopper, then exit (recovery)\n"
         "  -b          exit on Back key (menu launches)\n"
-        "  -1          exit after the first client disconnects (PC sessions; needed for GFX1 panes)\n"
+        "  -1          exit after the first client disconnects, or when none came within %d s\n"
+        "              (PC sessions; needed for GFX1 panes)\n"
         "  -F N        decoder frame buffers (default 12)\n"
         "  -S DIR      duss_hal_mem_sync(frame, DIR) before reading frames (default: none)\n"
         "  -O plane[:M] scan-out on the VIDEO0 plane of VOP mask M (1 = vop0, drives both\n"
@@ -1039,7 +1045,7 @@ static void usage(const char *a0) {
         "  -L R,F,V    decoder start-config knobs: no_reorder (default 1), +0x24, +0x2c (default 0)\n"
         "  -N          null decoder (protocol/latency plumbing test, nothing displayed)\n"
         "  -l FILE     log file (default $TG_RUN_DIR/bridge.log; '-' = none)\n",
-        a0, EP_PORT, EP_PORT, EP_PORT);
+        a0, FIRST_CLIENT_S);
 }
 
 /* One bridge at a time, the newest wins. A second bridge (menu tap while a
@@ -1049,6 +1055,28 @@ static void usage(const char *a0) {
  * display back), waits for the lock, and only then touches shared state. Its
  * head-tracking subscription at the hub ends with its socket.              */
 static int g_took_over = 0;
+
+/* $TG_RUN_DIR/ready: "<pid>" while this bridge serves its clients (core.link waits for it). */
+static void ready_write(void) {
+    if (g_ready_path[0]) return;
+    snprintf(g_ready_path, sizeof g_ready_path, "%s", tmp_path("ready"));
+    char b[16];
+    int n = snprintf(b, sizeof b, "%d\n", (int)getpid());
+    char tmp[300];
+    snprintf(tmp, sizeof tmp, "%s.tmp", g_ready_path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0 || write(fd, b, (size_t)n) != n || close(fd) < 0 || rename(tmp, g_ready_path) < 0) {
+        vlog("cannot write %s: %s", g_ready_path, strerror(errno));
+        if (fd >= 0) unlink(tmp);
+    }
+}
+static void ready_remove(void) {
+    if (!g_ready_path[0]) return;
+    char b[16] = {0};
+    int fd = open(g_ready_path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) { (void)!read(fd, b, sizeof b - 1); close(fd); }
+    if (atoi(b) == (int)getpid()) unlink(g_ready_path);
+}
 static int take_over(void) {
     int fd = open(tmp_path("tinkerglass.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
     if (fd < 0) return 0;                        /* no run dir: nobody else can be running */
@@ -1139,7 +1167,8 @@ int main(int argc, char **argv) {
     signal(SIGABRT, on_crash);
     signal(SIGILL, on_crash);
 
-    vlog("pcdisplay_bridge (protocol v%d) starting (port %d, panel %dx%d)", EP_VERSION, opt_port, opt_fb_w, opt_fb_h);
+    if (opt_port >= 0) vlog("pcdisplay_bridge (protocol v%d) starting (USB and TCP port %d, panel %dx%d)", EP_VERSION, opt_port, opt_fb_w, opt_fb_h);
+    else vlog("pcdisplay_bridge (protocol v%d) starting (USB, panel %dx%d)", EP_VERSION, opt_fb_w, opt_fb_h);
     if (opt_video && !opt_null_dec) {
         dispout_reset_stale_3d();
         if (gui_hide_begin() == 0) {
@@ -1185,30 +1214,39 @@ int main(int argc, char **argv) {
      * within a second, and its stream may need the decoder opened at its own size */
     if (!opt_once) show_waiting();
 
-    ls = g_ls = socket(AF_INET, SOCK_STREAM, 0);
-    int one = 1;
-    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons((uint16_t)opt_port) };
-    addr.sin_addr.s_addr = htonl(opt_any_addr ? INADDR_ANY : INADDR_LOOPBACK);
-    if (bind(ls, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(ls, 1) < 0) {
-        vlog("bind/listen :%d failed: %s (USB only)", opt_port, strerror(errno));
-        close(ls);
-        ls = g_ls = -1;
-    } else {
-        socklen_t al = sizeof(addr);   /* -p 0: the port the kernel picked (tests) */
-        if (getsockname(ls, (struct sockaddr *)&addr, &al) == 0) opt_port = ntohs(addr.sin_port);
-        vlog("listening on %s:%d", opt_any_addr ? "0.0.0.0" : "127.0.0.1", opt_port);
+    if (opt_port >= 0) {
+        ls = g_ls = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons((uint16_t)opt_port) };
+        addr.sin_addr.s_addr = htonl(opt_any_addr ? INADDR_ANY : INADDR_LOOPBACK);
+        if (bind(ls, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(ls, 1) < 0) {
+            vlog("bind/listen :%d failed: %s (USB only)", opt_port, strerror(errno));
+            close(ls);
+            ls = g_ls = -1;
+        } else {
+            socklen_t al = sizeof(addr);   /* -p 0: the port the kernel picked (tests) */
+            if (getsockname(ls, (struct sockaddr *)&addr, &al) == 0) opt_port = ntohs(addr.sin_port);
+            vlog("listening on %s:%d", opt_any_addr ? "0.0.0.0" : "127.0.0.1", opt_port);
+            ready_write();
+        }
     }
 
-    /* Two ways in: the USB video interface (while the tinkerglass USB mode is up) and TCP (adb
-     * forward). The interface is opened when it exists and re-armed after every session. */
-    int bulk_fd = -1, bulk_announced = 0;
-    uint64_t bulk_retry = 0;
+    /* The USB video interface (while the tinkerglass USB mode is up), and TCP with -p. The
+     * interface is opened when it exists and re-armed after every session. A session bridge
+     * (-1) that no client reaches in FIRST_CLIENT_S gives the display back. */
+    int bulk_fd = -1, bulk_announced = 0, served = 0;
+    uint64_t bulk_retry = 0, first_deadline = now_us() + FIRST_CLIENT_S * 1000000ull;
     while (!g_exit) {
         if (bulk_fd < 0 && now_us() >= bulk_retry && bulk_ready()) {
             bulk_fd = bulk_open();
             if (bulk_fd >= 0 && !bulk_announced) { vlog("USB video interface open"); bulk_announced = 1; }
+            if (bulk_fd >= 0) ready_write();
             if (bulk_fd < 0) bulk_retry = now_us() + 1000000;
+        }
+        if (opt_once && !served && now_us() >= first_deadline) {
+            vlog("no client within %d s; exiting", FIRST_CLIENT_S);
+            break;
         }
         struct pollfd pfds[2];
         nfds_t nfd = 0;
@@ -1223,6 +1261,7 @@ int main(int argc, char **argv) {
         }
         if (ready == 0) continue;
         if (bulk_index >= 0 && pfds[bulk_index].revents) {
+            served = 1;
             serve_client(bulk_fd, 1);
             bulk_close();
             bulk_fd = -1;
@@ -1237,11 +1276,13 @@ int main(int argc, char **argv) {
             if (!g_exit) vlog("accept: %s", strerror(errno));
             break;
         }
+        served = 1;
         serve_client(fd, 0);
         if (opt_once) break;
     }
 
 shutdown:
+    ready_remove();                      /* first: a Launch must not take this bridge for ready */
     vlog("shutting down");
     pthread_mutex_lock(&g_q_mu);
     g_exit = 1;
