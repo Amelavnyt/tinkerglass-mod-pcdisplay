@@ -784,9 +784,15 @@ static void serve_client(int fd, int usb_bulk) {
                          (opt_direct == 1 || opt_null_dec) &&
                          opt_fb_w == 1920 && opt_fb_h == 1080 &&
                          !getenv("TG_STEREO");
+    /* Stereo only while the VIDEO0 decoder can still become (or already is) side by side: a
+     * menu-launched bridge has opened it mono for the waiting screen, and it is never reopened. */
+    pthread_mutex_lock(&g_q_mu);
+    int stereo = opt_video && opt_hw_tune.direct_vops &&
+                 (!g_configured || (!g_config.has_pane && g_config.layout == eyepiece_rpc_v1_StreamLayout_LAYOUT_SBS));
+    pthread_mutex_unlock(&g_q_mu);
     /* No GUI alpha and no retained panes: the GUI is hidden as a whole by core.display's lease
      * while the bridge runs, and a disconnect hands everything back. */
-    uint32_t caps = (opt_video && opt_hw_tune.direct_vops ? eyepiece_rpc_v1_BridgeCapability_CAPABILITY_STEREO : 0) |
+    uint32_t caps = (stereo ? eyepiece_rpc_v1_BridgeCapability_CAPABILITY_STEREO : 0) |
                     (pane_supported ? eyepiece_rpc_v1_BridgeCapability_CAPABILITY_PANE_BGRA |
                                       eyepiece_rpc_v1_BridgeCapability_CAPABILITY_PANE_OPAQUE_BGRA |
                                       eyepiece_rpc_v1_BridgeCapability_CAPABILITY_PANE_ALPHA |
