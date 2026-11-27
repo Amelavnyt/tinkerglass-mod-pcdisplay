@@ -12,9 +12,15 @@ The mod adds **PC Display** to the More menu. A tap starts `pcdisplay_bridge -b`
 The bridge receives H.264/HEVC from the PC, decodes it in hardware, scans it
 out on the VIDEO0 plane below the UI, and streams the head orientation back on
 the same connection; it gets that from tinkerglass's hub (`core.hub`), which owns the
-MCU's attitude stream. While a stream is shown it holds the GUI-hide lease of
-`core.display`, which makes the UI plane transparent; if the bridge dies, the
-lease goes with it and the UI is back. The mod hooks nothing in `dji_glasses`.
+MCU's attitude stream. While it runs it holds the GUI lease of `core.display`:
+the UI is hidden, or shown at the PC's GUI opacity over the picture; if the
+bridge dies, the lease goes with it and the UI is back. The mod hooks nothing in
+`dji_glasses`.
+
+Buttons: while the UI is hidden it gets none. OK recenters head tracking while
+the PC has it on, and Back ends a bridge started from the menu. While the UI is
+shown, it gets every button except those two, and those too while its menu, a
+panel or a dialog is open.
 
 PC side: [eyepiece-pc](https://github.com/zuim/eyepiece-pc) (desktop capture,
 encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
@@ -59,8 +65,9 @@ stale copy). The panel's [web/wire.ts](web/wire.ts) codes the few messages it us
 A client configures the stream first (`Configure`: codec, layout, optional pane) and sends
 video after the acknowledgement. What this bridge offers (`Info.flags`): stereo (side by side),
 and, when started with `-1` (PC sessions), GFX1 panes (packed alpha, opaque) with live
-reconfiguration and pane opacity. It does **not** offer GUI alpha (the whole UI is hidden by the
-lease while the bridge runs) or retained panes (a disconnect releases everything).
+reconfiguration and pane opacity; and GUI alpha (`GuiAlpha`: the UI's opacity over the picture,
+through `core.display`'s lease) whenever it holds the lease. Nothing outlives a connection: a
+disconnect releases the stream, the pane and the GUI opacity.
 
 ## Head tracking
 
