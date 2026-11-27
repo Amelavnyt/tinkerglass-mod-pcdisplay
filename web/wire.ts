@@ -16,8 +16,7 @@ export const CODEC = { H264: 0, HEVC: 1 } as const;
 export const LAYOUT = { MONO: 0, SBS: 1 } as const;
 export const CONTROL = { RECENTER: 1, QUIT: 2, HEADTRACK: 3 } as const;
 export const CAP = {
-  STEREO: 1, PANE_NV12: 2, PANE_BGRA: 4, PANE_OPAQUE_BGRA: 8, PANE_RECONNECT: 16, RECONFIG: 32,
-  GUI_ALPHA: 64, GUI_ALPHA_ACTIVE: 128, PANE_ALPHA: 256,
+  STEREO: 1, PANE_BGRA: 4, PANE_OPAQUE_BGRA: 8, RECONFIG: 32, GUI_ALPHA: 64, PANE_ALPHA: 256,
 } as const;
 /** Configure acknowledgement status. */
 export const CONFIGURE = { READY: 0, INVALID: 1, FAILED: 2, UNSUPPORTED: 3 } as const;

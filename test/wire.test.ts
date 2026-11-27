@@ -93,7 +93,7 @@ test("the bridge answers the panel's codec: Info, Configure acknowledged, Video 
   const info = await until("info");
   assert.equal(info.info.version, EP_VERSION);
   assert.ok(info.info.flags & CAP.PANE_BGRA, "a -1 bridge offers panes");
-  assert.equal(info.info.flags & (CAP.GUI_ALPHA | CAP.PANE_RECONNECT), 0, "GUI alpha and retained panes are not offered");
+  assert.equal(info.info.flags & CAP.GUI_ALPHA, 0, "no display lease (null decoder), so no GUI alpha");
 
   sock.write(encode.configure("1", CODEC.H264));
   const ack = await until("configure_ack");

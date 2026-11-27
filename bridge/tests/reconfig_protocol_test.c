@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
     invalid.layout = eyepiece_rpc_v1_StreamLayout_LAYOUT_SBS;
     configure(fd, "11", &invalid, EP_CONFIGURE_INVALID);
     invalid = opaque;
-    invalid.pane.format = eyepiece_rpc_v1_PaneFormat_PANE_NV12;
+    invalid.pane.format = eyepiece_rpc_v1_PaneFormat_PANE_FORMAT_UNSPECIFIED;
     configure(fd, "12", &invalid, EP_CONFIGURE_INVALID);
     shown(fd, 2, eyepiece_rpc_v1_Codec_CODEC_H264, 1);
 
