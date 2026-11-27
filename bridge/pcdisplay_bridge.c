@@ -365,23 +365,25 @@ static int open_input(const char *want, const char *fallback) {
     return open(fallback, O_RDONLY | O_CLOEXEC);
 }
 
-/* -b: the goggles' buttons belong to the bridge while it runs. Both key
- * devices are grabbed, so the hidden GUI does not navigate
- * behind the video. A Back click (< 1.5 s) or a long hold both exit. Nothing counts in the first 2 s: a stray
- * Back event was seen once right after a dji_glasses restart. The grab ends
- * with the process.                                                        */
-static void *back_thread(void *arg) {
+/* The bridge's own buttons, read next to the UI (core.display keeps them from the UI: all of
+ * them while the GUI is hidden, only the lease's keys while it shows and is not busy):
+ *  - OK recenters head tracking while the PC has it on;
+ *  - Back (-b, menu launches): a click (< 1.5 s) or a long hold exits. Nothing counts in the
+ *    first 2 s: a stray Back event was seen once right after a dji_glasses restart.
+ * While the GUI shows and is busy (its menu, a panel, a dialog) the buttons are the UI's. */
+static int ui_busy_now(void);
+static int g_ht_on;             /* the PC has head tracking on: OK recenters */
+static volatile int g_gui_alpha;
+
+static void *key_thread(void *arg) {
     (void)arg;
     struct { long sec, usec; uint16_t type, code; int32_t value; } ev;
     struct pollfd pf[2] = {
         { .fd = open_input("gpio_keys", "/dev/input/event0"), .events = POLLIN },
         { .fd = open_input("omc_keys",  "/dev/input/event3"), .events = POLLIN },
     };
-    if (pf[0].fd < 0) { vlog("back: cannot open gpio_keys: %s", strerror(errno)); return NULL; }
-    for (int i = 0; i < 2; i++)
-        if (pf[i].fd >= 0 && ioctl(pf[i].fd, EVIOCGRAB, 1) < 0)   /* refused under enforcing: */
-            vlog("back: no grab on %d (%s): core.display filters the UI's keys", i, strerror(errno));
-    vlog("back: reading the buttons (gpio_keys%s)", pf[1].fd >= 0 ? " + omc_keys" : "");
+    if (pf[0].fd < 0) { vlog("keys: cannot open gpio_keys: %s", strerror(errno)); return NULL; }
+    vlog("keys: reading the buttons (gpio_keys%s)", pf[1].fd >= 0 ? " + omc_keys" : "");
     uint64_t t_start = now_us(), t_down = 0;
     while (!g_exit) {
         int r = poll(pf, pf[1].fd >= 0 ? 2 : 1, 100);
@@ -394,10 +396,19 @@ static void *back_thread(void *arg) {
         }
         if (r <= 0) continue;
         if (pf[1].fd >= 0 && (pf[1].revents & POLLIN))
-            (void)!read(pf[1].fd, &ev, sizeof(ev));   /* 5D: swallowed */
+            (void)!read(pf[1].fd, &ev, sizeof(ev));   /* 5D directions: not the bridge's */
         if (!(pf[0].revents & POLLIN)) continue;
         if (read(pf[0].fd, &ev, sizeof(ev)) != (ssize_t)sizeof(ev)) break;
-        if (ev.type != EV_KEY || ev.code != KEY_BACK) continue;
+        if (ev.type != EV_KEY || (ev.code != KEY_BACK && ev.code != KEY_ENTER)) continue;
+        if (g_gui_alpha && ui_busy_now()) { t_down = 0; continue; }   /* the UI's menu has them */
+        if (ev.code == KEY_ENTER) {
+            if (ev.value == 1 && g_ht_on) {
+                pthread_mutex_lock(&g_pose_mu); g_recenter = 1; pthread_mutex_unlock(&g_pose_mu);
+                vlog("OK -> recenter");
+            }
+            continue;
+        }
+        if (!opt_back) continue;
         vlog("back: key %s at +%.2f s", ev.value ? "down" : "up", (t - t_start) / 1e6);
         if (t - t_start < 2000000) { t_down = 0; continue; }
         if (ev.value == 1) { t_down = t; continue; }
@@ -666,31 +677,62 @@ static void *decode_thread(void *arg) {
 static int g_hide_fd = -1;
 static int g_gui_hidden;
 
-/* Lease files, owned by core.display: $TG_RUN_ROOT/display/ */
-static const char *hide_path(int ack) {
-    static char p[2][256];
+/* Lease files, owned by core.display: $TG_RUN_ROOT/display/ (0 the lease, 1 its
+ * acknowledgement, 2 "the UI is busy") */
+static const char *hide_path(int which) {
+    static char p[3][256];
     if (!p[0][0]) {
         const char *root = getenv("TG_RUN_ROOT");
         if (!root || !*root) root = TG_PATH_RUN;
-        snprintf(p[0], sizeof p[0], "%s/display/gui_hide", root);
-        snprintf(p[1], sizeof p[1], "%s/display/gui_hidden", root);
+        snprintf(p[0], sizeof p[0], "%s/%s", root, TG_FILE_GUI_HIDE);
+        snprintf(p[1], sizeof p[1], "%s/%s", root, TG_FILE_GUI_HIDDEN);
+        snprintf(p[2], sizeof p[2], "%s/%s", root, TG_FILE_UI_BUSY);
     }
-    return p[ack ? 1 : 0];
+    return p[which];
+}
+
+static int ui_busy_now(void) { return access(hide_path(2), F_OK) == 0; }
+
+/* The lease line: GUI alpha and the keys the bridge takes from a shown UI. Always the same
+ * length, rewritten in place, so core.display never reads a short or empty line. */
+static void lease_write(int fd) {
+    char keys[16] = "", b[64];
+    if (g_ht_on) snprintf(keys, sizeof keys, "%d", KEY_ENTER);
+    if (opt_back) snprintf(keys + strlen(keys), sizeof keys - strlen(keys), "%s%d", keys[0] ? "," : "", KEY_BACK);
+    int n = snprintf(b, sizeof b, "%d alpha=%d keys=%s", (int)getpid(), g_gui_alpha, keys);
+    memset(b + n, ' ', sizeof b - 1 - (size_t)n);
+    b[sizeof b - 1] = '\n';
+    (void)!pwrite(fd, b, sizeof b, 0);
 }
 
 static int gui_hide_begin(void) {
     int fd = open(hide_path(0), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
     if (fd < 0) return -1;
     if (flock(fd, LOCK_EX) < 0) { close(fd); return -1; }
-    char b[16];
-    int n = snprintf(b, sizeof(b), "%d\n", (int)getpid());
-    if (ftruncate(fd, 0) == 0) (void)!pwrite(fd, b, (size_t)n, 0);
+    if (ftruncate(fd, 0) == 0) lease_write(fd);
     for (int i = 0; i < 50; i++) {                       /* core.display polls every 20 ms */
         if (access(hide_path(1), F_OK) == 0) { g_hide_fd = fd; return 0; }
         usleep(20000);
     }
     unlink(hide_path(0));
     close(fd);
+    return -1;
+}
+
+/* Show the GUI at `alpha` (0 hides it) and wait for core.display to apply it. */
+static int gui_alpha_set(int alpha) {
+    if (g_hide_fd < 0) return -1;
+    g_gui_alpha = alpha;
+    lease_write(g_hide_fd);
+    char want[16], got[16];
+    int n = snprintf(want, sizeof want, "alpha=%d\n", alpha);
+    for (int i = 0; i < 50; i++) {
+        int fd = open(hide_path(1), O_RDONLY | O_CLOEXEC);
+        ssize_t r = fd >= 0 ? read(fd, got, sizeof got) : -1;
+        if (fd >= 0) close(fd);
+        if (r == n && memcmp(got, want, (size_t)n) == 0) return 0;
+        usleep(20000);
+    }
     return -1;
 }
 
@@ -790,13 +832,13 @@ static void serve_client(int fd, int usb_bulk) {
     int stereo = opt_video && opt_hw_tune.direct_vops &&
                  (!g_configured || (!g_config.has_pane && g_config.layout == eyepiece_rpc_v1_StreamLayout_LAYOUT_SBS));
     pthread_mutex_unlock(&g_q_mu);
-    /* No GUI alpha and no retained panes: the GUI is hidden as a whole by core.display's lease
-     * while the bridge runs, and a disconnect hands everything back. */
+    /* GUI alpha through core.display's lease; nothing is kept across connections */
     uint32_t caps = (stereo ? eyepiece_rpc_v1_BridgeCapability_CAPABILITY_STEREO : 0) |
                     (pane_supported ? eyepiece_rpc_v1_BridgeCapability_CAPABILITY_PANE_BGRA |
                                       eyepiece_rpc_v1_BridgeCapability_CAPABILITY_PANE_OPAQUE_BGRA |
                                       eyepiece_rpc_v1_BridgeCapability_CAPABILITY_PANE_ALPHA |
-                                      eyepiece_rpc_v1_BridgeCapability_CAPABILITY_RECONFIG : 0);
+                                      eyepiece_rpc_v1_BridgeCapability_CAPABILITY_RECONFIG : 0) |
+                    (g_gui_hidden ? eyepiece_rpc_v1_BridgeCapability_CAPABILITY_GUI_ALPHA : 0);
     eyepiece_rpc_v1_Envelope info = eyepiece_rpc_v1_Envelope_init_zero;
     info.which_message = eyepiece_rpc_v1_Envelope_info_tag;
     info.message.info = (eyepiece_rpc_v1_Info){ EP_VERSION, (uint16_t)opt_fb_w, (uint16_t)opt_fb_h,
@@ -870,11 +912,15 @@ static void serve_client(int fd, int usb_bulk) {
             }
             break;
         }
-        case eyepiece_rpc_v1_Envelope_gui_alpha_tag: {     /* not advertised: say so */
+        case eyepiece_rpc_v1_Envelope_gui_alpha_tag: {
+            uint32_t alpha = h.message.gui_alpha.alpha;
             eyepiece_rpc_v1_Envelope reply = eyepiece_rpc_v1_Envelope_init_zero;
             reply.which_message = eyepiece_rpc_v1_Envelope_gui_alpha_ack_tag;
             ep_wire_set_bytes(&reply.id, &id);
-            reply.message.gui_alpha_ack.status = 2;
+            uint32_t status = alpha > UINT8_MAX ? 1 : !g_gui_hidden || gui_alpha_set((int)alpha) < 0 ? 2 : 0;
+            reply.message.gui_alpha_ack.status = status;
+            if (status) vlog("GUI opacity request rejected (status %u)", status);
+            else vlog("GUI at alpha %u", alpha);
             tx(&reply);
             break;
         }
@@ -920,6 +966,8 @@ static void serve_client(int fd, int usb_bulk) {
                 vlog("head tracking %s requested", h.message.control.enabled ? "on" : "off");
                 if (h.message.control.enabled) { pthread_mutex_lock(&g_pose_mu); g_recenter = 1; pthread_mutex_unlock(&g_pose_mu); }
                 if (opt_headtrack) headtrack_enable(h.message.control.enabled != 0);
+                g_ht_on = opt_headtrack && h.message.control.enabled;
+                if (g_hide_fd >= 0) lease_write(g_hide_fd);   /* OK is ours only while it recenters */
             } else if (h.message.control.operation == eyepiece_rpc_v1_ControlOperation_CONTROL_QUIT) {
                 vlog("quit requested by PC");
                 g_exit = 1;
@@ -949,6 +997,9 @@ static void serve_client(int fd, int usb_bulk) {
     pthread_mutex_unlock(&g_tx_mu);
     if (!usb_bulk) close(fd);
     if (opt_headtrack) headtrack_enable(0);   /* only while a PC asks for it */
+    g_ht_on = 0;                              /* nothing of a connection outlives it */
+    if (g_gui_alpha) gui_alpha_set(0);
+    else if (g_hide_fd >= 0) lease_write(g_hide_fd);
     pthread_mutex_lock(&g_q_mu);
     q_clear_locked();
     pthread_mutex_unlock(&g_q_mu);
@@ -1121,10 +1172,10 @@ int main(int argc, char **argv) {
         }
         decode_started = 1;
     }
-    if (opt_back) {
-        r = pthread_create(&th, NULL, back_thread, NULL);
+    if (opt_back || opt_headtrack) {
+        r = pthread_create(&th, NULL, key_thread, NULL);
         if (r != 0) {
-            vlog("back thread creation failed: %s", strerror(r));
+            vlog("key thread creation failed: %s", strerror(r));
             startup_failed = 1;
             goto shutdown;
         }
