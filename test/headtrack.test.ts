@@ -6,10 +6,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync }
 import { createServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { after, before, test } from "node:test";
+import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostHub } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { CONTROL, RecordReader, decode, encode } from "../web/wire.ts";
+
+const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const BIN = mkdtempSync(join(tmpdir(), "pcd-ht-"));
