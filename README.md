@@ -32,26 +32,29 @@ head tracking).
 
 1. On the goggles: **More → PC Display**. A waiting screen is shown until a PC
    connects.
-2. On the PC: the web app's PC Display panel, or `eyepiece-pc` (it sets up
-   `adb forward tcp:42420 tcp:42420` itself).
+2. On the PC: the web app's PC Display panel, or `eyepiece-pc` with "Use running bridge"
+   (`--no-launch`). Without it, both start a session bridge of their own (below).
 3. **Back** exits the bridge and returns to the goggles UI.
 
 A PC disconnect does not end a menu-launched session: the waiting screen comes
 back and another client can connect. Log: `run/pcdisplay/bridge.log` (shown in
 the web app's Logs tab).
 
-## Transports
+PC sessions: the web app's panel and eyepiece-pc start a bridge of their own with `-1` through
+the control link (a `Launch` on control 0 or 1, which core.link turns into core.menu's launch
+request, so the bridge runs as from the menu) and stream once core.link answers that it is ready.
+That bridge ends with the session: at the client's `Quit`, when the stream breaks, or when no
+client came within 20 s.
 
-The same byte stream runs over two carriers; the bridge serves both and one client at a time:
+## Transport
 
 - **USB bulk**: the video interface of the tinkerglass USB mode (`ff/54/03`, FunctionFS function
   `tgv`, docs/architecture.md "USB mode"). init and `tg-usbd` own the function; the bridge opens
   its endpoint files (`ep1` host to goggles, `ep2` goggles to host) while the interface exists
   and pumps them to a socketpair ([bridge/usb_bulk.c](bridge/usb_bulk.c)). There is no enable
-  event, so a session starts with the host's first bytes (the PC's Ping) and ends when the stream
-  breaks or is silent for 5 s.
-- **TCP** on 127.0.0.1:42420, reached with `adb forward`: the web app's panel, and a PC without
-  the USB mode.
+  event, so a session starts with the host's first bytes (the PC's Ping) and ends at the client's
+  `Quit`, when the stream breaks, or when it is silent for 5 s.
+- **TCP** only with `-p <port>` (the host tests); there is no `adb forward` path any more.
 
 ## Bridge protocol
 
