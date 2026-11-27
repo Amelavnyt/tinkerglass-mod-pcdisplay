@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -708,10 +709,26 @@ static void lease_write(int fd) {
     (void)!pwrite(fd, b, sizeof b, 0);
 }
 
+/* core.display removes a lease file nobody holds. Right after the previous holder (the bridge
+ * this one replaced) let go, it may do that between our open and our lock: we would hold a lock
+ * on a file nobody sees, the GUI would stay and we'd run without video. So the lock counts only
+ * while the path still names the locked file; otherwise open it again. */
+static int lock_lease_file(const char *path) {
+    for (int tries = 0; tries < 10; tries++) {
+        int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        if (fd < 0) return -1;
+        if (flock(fd, LOCK_EX) < 0) { close(fd); return -1; }
+        struct stat locked, named;
+        if (fstat(fd, &locked) == 0 && stat(path, &named) == 0 &&
+            locked.st_dev == named.st_dev && locked.st_ino == named.st_ino) return fd;
+        close(fd);
+    }
+    return -1;
+}
+
 static int gui_hide_begin(void) {
-    int fd = open(hide_path(0), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int fd = lock_lease_file(hide_path(0));
     if (fd < 0) return -1;
-    if (flock(fd, LOCK_EX) < 0) { close(fd); return -1; }
     if (ftruncate(fd, 0) == 0) lease_write(fd);
     for (int i = 0; i < 50; i++) {                       /* core.display polls every 20 ms */
         if (access(hide_path(1), F_OK) == 0) { g_hide_fd = fd; return 0; }
