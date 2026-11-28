@@ -82,7 +82,7 @@
        local-network permission prompt, and eyepiece-pc only answers its own origin anyway. -->
   <div class="row small">
     <a class="btn" href={EYEPIECE_URL} target="_blank" rel="noopener noreferrer">Open eyepiece-pc</a>
-    <span class="muted">its web UI, when <code>eyepiece-pc --web</code> runs on this computer (<a href="https://github.com/zuim/eyepiece-pc/releases" target="_blank" rel="noopener noreferrer">get it</a>). Only one of the two can stream at a time.</span>
+    <span class="muted">its web UI, when <code>eyepiece-pc --web</code> runs on this computer (<a href="https://github.com/tinkerglass-org/eyepiece-pc/releases" target="_blank" rel="noopener noreferrer">get it</a>). Only one of the two can stream at a time.</span>
   </div>
   {#if !capture && !handle}
     <div class="note warn small">

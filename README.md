@@ -22,7 +22,7 @@ the PC has it on, and Back ends a bridge started from the menu. While the UI is
 shown, it gets every button except those two, and those too while its menu, a
 panel or a dialog is open.
 
-PC side: [eyepiece-pc](https://github.com/zuim/eyepiece-pc) (desktop capture,
+PC side: [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc) (desktop capture,
 encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
 
 Status: tested on firmware 01.00.1600 (menu launch, Back exit, hardware decode,
@@ -98,7 +98,7 @@ Without a hub there is no head tracking (the bridge logs why and tries again
 once a second while the PC wants it, so a hub that starts later is picked up).
 That is the case without a session, and for a bridge started from the ADB shell
 (`eyepiece-pc` deploy) while SELinux is enforcing: the shell's domain (`su`) may
-not connect to the hub's socket. A permissive session (`tg connect`, the web
+not connect to the hub's socket. A permissive session (`tg adb`, the web
 app) or a bridge started from the menu has it. We chose this over keeping the
 bridge's own bus path as a fallback: two owners of the MCU switch are what the
 hub is there to prevent (one's stop ends the other's stream), and `eyepiece-pc`
