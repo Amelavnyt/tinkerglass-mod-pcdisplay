@@ -76,6 +76,16 @@
   const slowCapture = $derived(!!stats && stats.captureFps > 0 && stats.captureFps < fps * 0.9);
 </script>
 
+{#if app.usbStock}
+<div class="stack tight">
+  <div class="note warn small">
+    <strong>The goggles are in DJI's USB mode.</strong>
+    <span>PC Display (this panel and eyepiece-pc) needs the tinkerglass USB mode, which a power-on start enters by itself. Switch now: this page reconnects by itself after a few seconds, and it stays until the goggles restart.</span>
+  </div>
+  <div><button class="primary" onclick={app.switchUsb} disabled={!!app.busy}>{app.busy === "Switching USB" ? "Switching…" : "Switch USB for PC apps"}</button></div>
+  <p class="small muted">If eyepiece-pc was already waiting, connect it again afterwards.</p>
+</div>
+{:else}
 <div class="stack tight">
   <p class="small muted">A quick way to try it: streams a screen or window of this computer to the goggles. For daily use (lower latency, any GPU, opentrack output) use eyepiece-pc.</p>
   <!-- A plain link, no probe: fetching 127.0.0.1 from this site would raise the browser's
@@ -141,6 +151,7 @@
   <canvas bind:this={canvas} width="160" height="120" class:hidden={!head || !handle} aria-label="Head pose"></canvas>
   {#if note}<div class="small muted"><Message text={note} /></div>{/if}
 </div>
+{/if}
 
 <style>
   .tight { gap: 8px; }
