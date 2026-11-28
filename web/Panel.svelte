@@ -50,11 +50,12 @@
   $effect(() => { measureRefresh().then((r) => (refresh = r)); });
 
   async function start() {
-    if (!app.dev) return;
+    const usb = app.usb ?? app.dev?.usb;
+    if (!usb) return;
     note = ""; starting = true;
     try {
       handle = await startStream({
-        usb: app.dev.usb, fps, bitrate: mbps * 1e6, codec, accel, headTracking: head,
+        usb, control: app.link, fps, bitrate: mbps * 1e6, codec, accel, headTracking: head,
         onEncoder: (e) => (running = e),
         onStatus: (s) => (stats = s),
         onPose: (p) => pose?.set(p.yaw, p.pitch, p.roll),

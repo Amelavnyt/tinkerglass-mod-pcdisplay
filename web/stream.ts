@@ -12,7 +12,7 @@
 //
 // The protocol is eyepiece-pc's (protobuf, version 4): the bridge sends Info, the panel answers
 // with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
-import { connectControl, openInterface, ROLE, USB_PROTOCOL } from "#core/link.ts";
+import { connectControl, openInterface, ROLE, USB_PROTOCOL, type ControlLink } from "#core/link.ts";
 import { describe, pairName, refusal, select, type AccelPref, type Candidate, type CodecPref, type Probe, type Selection, type Want } from "./encoder.ts";
 import { CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
 
@@ -22,6 +22,7 @@ export const W = 1920, H = 1080;
 
 export interface StreamOptions {
   usb: USBDevice;           // the goggles (the web app's granted device)
+  control?: ControlLink | null;  // the web app's control link, when it holds control 0
   fps: number;              // 60 / 100 (panel runs at 100 Hz)
   bitrate: number;          // bit/s
   codec: CodecPref;         // an explicit codec is honoured or refused; only "auto" falls back
@@ -192,12 +193,13 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   // hands over through its lock. The answer comes once it serves the video interface.
   let video: Awaited<ReturnType<typeof openInterface>>;
   try {
-    const control = await connectControl(o.usb, 0, ROLE.WEB_APP, "tinkerglass web app");
+    const own = !o.control;
+    const control = o.control ?? await connectControl(o.usb, 0, ROLE.WEB_APP, "tinkerglass web app");
     try {
       const r = await control.launch({ entry: "pcdisplay", args: ["-1"], replace: true, readyTimeoutMs: 10000 });
       say(`tinkerglass: bridge started (pid ${r.pid})`);
     } finally {
-      await control.close();                     // control 0 is free again for the rest of the app
+      if (own) await control.close();            // control 0 is free again for the rest of the app
     }
     video = await openInterface(o.usb, USB_PROTOCOL.video, "video interface");
   } catch (e) {
