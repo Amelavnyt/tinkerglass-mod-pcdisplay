@@ -9,7 +9,7 @@
   "license": "AGPL-3.0-or-later",
   "links": {
     "source": "https://github.com/tinkerglass-org/tinkerglass/tree/main/mods/pcdisplay",
-    "companions": [{ "label": "eyepiece-pc (PC app)", "url": "https://github.com/zuim/eyepiece-pc/releases" }]
+    "companions": [{ "label": "eyepiece-pc (PC app)", "url": "https://github.com/tinkerglass-org/eyepiece-pc/releases" }]
   },
   "firmware": ["01.00.1600"],
   "requires": ["core.display", "core.hub"],

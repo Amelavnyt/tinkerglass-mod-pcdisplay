@@ -22,7 +22,7 @@ the PC has it on, and Back ends a bridge started from the menu. While the UI is
 shown, it gets every button except those two, and those too while its menu, a
 panel or a dialog is open.
 
-PC side: [eyepiece-pc](https://github.com/zuim/eyepiece-pc) (desktop capture,
+PC side: [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc) (desktop capture,
 encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
 
 Status: tested on firmware 01.00.1600 (menu launch, Back exit, hardware decode,
