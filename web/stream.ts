@@ -12,7 +12,7 @@
 //
 // The protocol is eyepiece-pc's (protobuf, version 4): the bridge sends Info, the panel answers
 // with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
-import { connectControl, openInterface, ROLE, USB_PROTOCOL, type ControlLink } from "#core/link.ts";
+import { connectControl, openInterface, Role, USB_PROTOCOL, type ControlLink } from "#core/link.ts";
 import { describe, pairName, refusal, select, type AccelPref, type Candidate, type CodecPref, type Probe, type Selection, type Want } from "./encoder.ts";
 import { CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
 
@@ -194,7 +194,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   let video: Awaited<ReturnType<typeof openInterface>>;
   try {
     const own = !o.control;
-    const control = o.control ?? await connectControl(o.usb, 0, ROLE.WEB_APP, "tinkerglass web app");
+    const control = o.control ?? await connectControl(o.usb, 0, Role.WEB_APP, "tinkerglass web app");
     try {
       const r = await control.launch({ entry: "pcdisplay", args: ["-1"], replace: true, readyTimeoutMs: 10000 });
       say(`tinkerglass: bridge started (pid ${r.pid})`);
