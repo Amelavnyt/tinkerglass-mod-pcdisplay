@@ -97,12 +97,10 @@ any more: it can't start the stream, so it can't leave it running either.
 Without a hub there is no head tracking (the bridge logs why and tries again
 once a second while the PC wants it, so a hub that starts later is picked up).
 That is the case without a session. A bridge started from the ADB shell
-(`eyepiece-pc` deploy) reaches the hub like one started from the menu: sessions
-run permissive, and under enforcing the shell's domain (`su`) could not connect
-to the hub's socket. We chose this over keeping the
-bridge's own bus path as a fallback: two owners of the MCU switch are what the
-hub is there to prevent (one's stop ends the other's stream), and `eyepiece-pc`
-needs a running tinkerglass session anyway (for the GUI-hide lease).
+(`eyepiece-pc` deploy) reaches the hub like one started from the menu (sessions
+run permissive). We chose this over keeping the bridge's own bus path as a
+fallback: two owners of the MCU switch are what the hub is there to prevent
+(one's stop ends the other's stream), and `eyepiece-pc` needs a running tinkerglass session anyway (for the GUI-hide lease).
 
 `pcdisplay_bridge -Z` runs the hub's stopper (`tinkerglass_hub -Z`): it sends the
 MCU attitude stop, unless a hub is running, which owns the stream and stops it
