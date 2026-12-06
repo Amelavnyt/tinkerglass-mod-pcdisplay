@@ -38,6 +38,7 @@ async function until(f: () => boolean, ms = 6000, what = "condition") {
 function makeRoot() {
   const dir = tmpDir("pcd-");
   for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
+  assert.ok(join(dir, "data/vendor/tinkerglass/run/hub/hub.sock").length < 108, "socket path fits sun_path");
   // the installed hub, where `pcdisplay_bridge -Z` looks for it
   mkdirSync(join(dir, "vendor/tinkerglass/current/core/bin"), { recursive: true });
   symlinkSync(HUB, join(dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub"));
