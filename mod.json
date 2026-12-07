@@ -18,6 +18,12 @@
   "default": true,
   "capabilities": ["video plane", "hides the UI while streaming", "grabs the buttons", "head tracking"],
   "build": {
+    "protos": [{
+      "proto": "eyepiece-rpc.proto",
+      "options": "bridge/nanopb.options",
+      "out": "bridge/gen",
+      "generated": ["eyepiece-rpc.pb.h", "eyepiece-rpc.pb.c"]
+    }],
     "bins": {
       "pcdisplay_bridge": {
         "src": ["bridge/pcdisplay_bridge.c", "bridge/wire.c", "bridge/hwdec.c", "bridge/dispout.c",
