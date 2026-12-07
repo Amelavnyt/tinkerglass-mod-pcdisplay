@@ -9,7 +9,7 @@ import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostHub } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { CONTROL, RecordReader, decode, encode } from "../web/wire.ts";
-import { tmpDir } from "../../../host/leftovers.ts";
+import { killAll, tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
@@ -23,8 +23,8 @@ before(() => {
   buildHostHub(REPO, HUB);
   execFileSync(join(REPO, "mods/pcdisplay/bridge/build.sh"), [BIN], { stdio: "ignore" });
 });
-after(() => {
-  for (const p of procs) p.kill("SIGKILL");
+after(async () => {
+  await killAll(procs);
   rmSync(BIN, { recursive: true, force: true });
 });
 
@@ -38,7 +38,8 @@ async function until(f: () => boolean, ms = 6000, what = "condition") {
 function makeRoot() {
   const dir = tmpDir("pcd-");
   for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
-  assert.ok(join(dir, "data/vendor/tinkerglass/run/hub/hub.sock").length < 108, "socket path fits sun_path");
+  const sock = join(dir, "data/vendor/tinkerglass/run/hub/hub.sock");
+  assert.ok(sock.length < 108, `socket path too long for sun_path (${sock.length} bytes): ${sock}`);
   // the installed hub, where `pcdisplay_bridge -Z` looks for it
   mkdirSync(join(dir, "vendor/tinkerglass/current/core/bin"), { recursive: true });
   symlinkSync(HUB, join(dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub"));

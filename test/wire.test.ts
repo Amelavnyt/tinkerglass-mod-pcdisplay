@@ -8,12 +8,12 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CAP, CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "../web/wire.ts";
-import { tmpDir } from "../../../host/leftovers.ts";
+import { killAll, tmpDir } from "../../../host/leftovers.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const TMP = tmpDir("wire-");
 let bridge: ChildProcess | undefined;
-after(() => { bridge?.kill("SIGKILL"); rmSync(TMP, { recursive: true, force: true }); });
+after(async () => { await killAll([bridge]); rmSync(TMP, { recursive: true, force: true }); });
 const hasCc = spawnSync("gcc", ["--version"]).status === 0;
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
