@@ -8,9 +8,8 @@
  * longer does or disconnects. Closing the socket also unsubscribes, so a bridge that dies can't
  * leave the stream running; the hub stops it when its last subscriber is gone.
  *
- * The bridge itself never talks to DJI's bus. Without a hub (no session, or a bridge started
- * from the ADB shell, which may not reach the hub's socket under SELinux enforcing) there is no
- * head tracking; the bridge keeps trying once a second while the PC wants it, so a hub that
+ * The bridge itself never talks to DJI's bus. Without a hub (no session) there is no head
+ * tracking; the bridge keeps trying once a second while the PC wants it, so a hub that
  * starts or restarts later is picked up. Recovery (`pcdisplay_bridge -Z`) runs the hub's own
  * stopper, `tinkerglass_hub -Z`.
  */
