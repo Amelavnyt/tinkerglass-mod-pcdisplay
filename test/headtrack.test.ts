@@ -39,7 +39,8 @@ function makeRoot() {
   const dir = tmpDir("pcd-");
   for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
   const sock = join(dir, "data/vendor/tinkerglass/run/hub/hub.sock");
-  assert.ok(sock.length < 108, `socket path too long for sun_path (${sock.length} bytes): ${sock}`);
+  const bytes = Buffer.byteLength(sock);
+  assert.ok(bytes < 108, `socket path too long for sun_path (${bytes} bytes): ${sock}`);
   // the installed hub, where `pcdisplay_bridge -Z` looks for it
   mkdirSync(join(dir, "vendor/tinkerglass/current/core/bin"), { recursive: true });
   symlinkSync(HUB, join(dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub"));
