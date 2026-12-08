@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "tinkerglass": ">=0.3.0-0 <0.4.0",
+  "sdk": "^1.0.0",
   "id": "pcdisplay",
   "name": "PC Display",
   "version": "0.5.0",
