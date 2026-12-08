@@ -111,7 +111,7 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 
 - The bridge never talks to the MCU; the hub sends the two fixed payloads
   (start, stop) and stops the stream on every exit path (see `core.hub`).
-- It writes only its run dir (`$TG_RUN_DIR`, default `/data/vendor/tinkerglass/run/pcdisplay`)
+- It writes only its run dir (`$TG_RUN_DIR`, default `/data/tinkerglass/run/pcdisplay`)
   and the lease file of `core.display`; without `core.display`'s answer there is no video.
   It never writes `/system`, `/vendor` or a partition.
 
