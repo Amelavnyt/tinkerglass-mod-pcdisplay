@@ -37,15 +37,15 @@ async function until(f: () => boolean, ms = 6000, what = "condition") {
 
 function makeRoot() {
   const dir = tmpDir("pcd-");
-  for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
-  const sock = join(dir, "data/vendor/tinkerglass/run/hub/hub.sock");
+  for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/tinkerglass", d), { recursive: true });
+  const sock = join(dir, "data/tinkerglass/run/hub/hub.sock");
   const bytes = Buffer.byteLength(sock);
   assert.ok(bytes < 108, `socket path too long for sun_path (${bytes} bytes): ${sock}`);
   // the installed hub, where `pcdisplay_bridge -Z` looks for it
   mkdirSync(join(dir, "vendor/tinkerglass/current/core/bin"), { recursive: true });
   symlinkSync(HUB, join(dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub"));
-  const env = { ...process.env, TG_ROOT: dir, TG_RUN_ROOT: join(dir, "data/vendor/tinkerglass/run"),
-    TG_RUN_DIR: join(dir, "data/vendor/tinkerglass/run/pcdisplay") };
+  const env = { ...process.env, TG_ROOT: dir, TG_RUN_ROOT: join(dir, "data/tinkerglass/run"),
+    TG_RUN_DIR: join(dir, "data/tinkerglass/run/pcdisplay") };
   return { dir, env };
 }
 type Root = ReturnType<typeof makeRoot>;
@@ -97,7 +97,7 @@ test("the bridge subscribes while the PC asks for head tracking and unsubscribes
   const r = makeRoot();
   const hub = spawn(HUB, [], { env: r.env, stdio: "ignore" });
   procs.push(hub);
-  await until(() => existsSync(join(r.dir, "data/vendor/tinkerglass/run/hub/hub.sock")), 4000, "hub");
+  await until(() => existsSync(join(r.dir, "data/tinkerglass/run/hub/hub.sock")), 4000, "hub");
   const { b, port } = await startBridge(r);
   const c = await pc(port);
   await sleep(300);
