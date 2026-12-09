@@ -832,8 +832,10 @@ static uint32_t configure(const eyepiece_rpc_v1_Configure *request, int pane_sup
 
 /* Home's PC Display row (mod.json home, tg_status.h): Ready while the bridge waits, Serving while a PC is connected */
 static void status_write(int serving) {
-    char text[160];
-    snprintf(text, sizeof text, "pid=%d\ntone=%s\nvalue=%s\nshort=%s\nglyph=display\n", (int)getpid(),
+    char text[192];
+    int n = tg_status_self(text, sizeof text);
+    if (n < 0 || (size_t)n >= sizeof text) return;
+    snprintf(text + n, sizeof text - n, "tone=%s\nvalue=%s\nshort=%s\nglyph=display\n",
              serving ? "green" : "blue", serving ? "Serving a PC over USB" : "Ready, no PC connected", serving ? "PC" : "Ready");
     if (tg_status_store(tmp_path(TG_HOME_STATUS), text) < 0) vlog("cannot write the status: %s", strerror(errno));
 }
