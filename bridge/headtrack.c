@@ -111,6 +111,7 @@ int headtrack_stop_cli(void) {
     root = getenv("TG_ROOT") ? getenv("TG_ROOT") : "";
 #endif
     snprintf(hub, sizeof hub, "%s%s/%s", root, TG_PATH_CURRENT, TG_FILE_HUB);
+    unsetenv("LD_PRELOAD");   /* the hub must not load the mods meant for dji_glasses */
     execl(hub, "tinkerglass_hub", "-Z", (char *)NULL);
     fprintf(stderr, "[tinkerglass] MCU attitude: no tinkerglass hub at %s (%s); this bridge never starts the stream\n",
             hub, strerror(errno));

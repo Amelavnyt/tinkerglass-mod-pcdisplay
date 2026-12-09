@@ -2,7 +2,7 @@
 // device/core/hub/mcu_fake.c) and a TCP client standing in for the PC.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
@@ -123,6 +123,15 @@ test("the bridge subscribes while the PC asks for head tracking and unsubscribes
   await until(() => mcu(r) === "off", 3000, "MCU off after the PC left");
   b.kill("SIGTERM");
   hub.kill("SIGTERM");
+});
+
+test("-Z runs the hub without the LD_PRELOAD it was started with", () => {
+  const r = makeRoot();
+  const hub = join(r.dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub");
+  rmSync(hub);
+  writeFileSync(hub, '#!/bin/sh\ntest "$1" = -Z && test -z "${LD_PRELOAD+x}"\n', { mode: 0o755 });
+  const z = spawnSync(BRIDGE, ["-Z"], { env: { ...r.env, LD_PRELOAD: "" }, encoding: "utf8" });
+  assert.equal(z.status, 0, z.stderr);
 });
 
 test("without a hub: no head tracking, nothing sent, and -Z says why", { timeout: 60_000 }, async () => {
