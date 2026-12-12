@@ -8,8 +8,8 @@ PC ──USB video interface──► pcdisplay_bridge ──► VC8000D decode 
 PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
 ```
 
-The mod adds **PC Display** to the tinkerglass console's Apps (More → tinkerglass → Apps); OK
-there starts `pcdisplay_bridge -b`. Home only shows its status; it starts nothing.
+The mod adds a **PC Display** page to the tinkerglass console's Mods (More → tinkerglass → Mods); OK
+on its first row starts `pcdisplay_bridge -b`. Home only shows its status; it starts nothing.
 The bridge receives H.264/HEVC from the PC, decodes it in hardware, scans it
 out on the VIDEO0 plane below the UI, and streams the head orientation back on
 the same connection; it gets that from tinkerglass's hub (`core.hub`), which owns the
@@ -31,8 +31,9 @@ head tracking).
 
 ## Usage
 
-1. On the goggles: **More → tinkerglass → Apps → PC Display**. A waiting screen is shown until a PC
-   connects.
+1. On the goggles: **More → tinkerglass → Mods → PC Display** opens its page; OK on its first row
+   (**PC Display**) starts the bridge, which shows a waiting screen until a PC connects. Do this before
+   connecting from the PC.
 2. On the PC: the web app's PC Display panel, or `eyepiece-pc` with "Use running bridge"
    (`--no-launch`). Without it, both start a session bridge of their own (below).
 3. **Back** exits the bridge and returns to the goggles UI.
