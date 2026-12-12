@@ -31,8 +31,9 @@ head tracking).
 
 ## Usage
 
-1. On the goggles: **More → tinkerglass → Mods → PC Display**. A waiting screen is shown until a PC
-   connects.
+1. On the goggles: **More → tinkerglass → Mods → PC Display** opens its page; OK on its first row
+   (**PC Display**) starts the bridge, which shows a waiting screen until a PC connects. Do this before
+   connecting from the PC.
 2. On the PC: the web app's PC Display panel, or `eyepiece-pc` with "Use running bridge"
    (`--no-launch`). Without it, both start a session bridge of their own (below).
 3. **Back** exits the bridge and returns to the goggles UI.
