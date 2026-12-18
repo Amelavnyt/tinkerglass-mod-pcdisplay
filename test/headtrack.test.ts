@@ -73,12 +73,18 @@ async function pc(port: number) {
     if (!sock) await sleep(50);
   }
   assert.ok(sock, "bridge not listening");
-  const state = { poses: 0, logs: [] as string[], lastYaw: 0 };
+  const state = { poses: 0, logs: [] as string[], lastYaw: 0, lastDevUs: 0, backwards: 0, pongDevUs: 0, poseBeforePong: 0 };
   const records = new RecordReader();
   sock.on("data", (d: Buffer) => {
     for (const r of records.push(d)) {
       const m = decode(r);
-      if (m.type === "pose") { state.poses++; state.lastYaw = m.pose.yaw; }
+      if (m.type === "pose") {
+        state.poses++; state.lastYaw = m.pose.yaw;
+        if (m.pose.deviceUs < state.lastDevUs) state.backwards++;
+        state.lastDevUs = m.pose.deviceUs;
+      }
+      // one ordered stream: a pose that came before the pong was sent before it
+      if (m.type === "pong") { state.pongDevUs = m.deviceUs; state.poseBeforePong = state.lastDevUs; }
       if (m.type === "log") state.logs.push(m.line);
     }
   });
@@ -105,6 +111,13 @@ test("the bridge subscribes while the PC asks for head tracking and unsubscribes
   c.headtrack(true);
   await until(() => c.state.poses >= 100, 6000, "poses");
   assert.equal(mcu(r), "on");
+  // each pose carries when its sample reached the goggles, on the bridge's own clock (Pong's)
+  c.sock.write(encode.ping(1));
+  await until(() => c.state.pongDevUs > 0, 3000, "pong");
+  assert.equal(c.state.backwards, 0, "sample times only go forward");
+  const { poseBeforePong: p, pongDevUs: q } = c.state;
+  assert.ok(p > 0 && p <= q, `a pose stamped ${p} came before a pong of ${q}`);
+  assert.ok(q - p < 1_000_000, "a recent sample");
   assert.ok(c.state.logs.some((l) => /subscribed to the hub's IMU/.test(l)), c.state.logs.join(" | "));
   assert.ok(Math.abs(c.state.lastYaw) < 180);
   // a running hub owns the stream: the bridge's -Z leaves it alone

@@ -322,7 +322,7 @@ static uint8_t g_ht_flags;
 
 /* MCU head attitude (helper process, 100 Hz).  Pitch/roll are gravity-
  * referenced and kept; yaw is arbitrary and drifts → recenter yaw only.   */
-static void on_pose(float yaw, float pitch, float roll) {
+static void on_pose(float yaw, float pitch, float roll, uint64_t t_us) {
     pthread_mutex_lock(&g_pose_mu);
     if (g_recenter) { g_yaw0 = yaw; g_recenter = 0; }
     float y = yaw - g_yaw0;
@@ -334,7 +334,7 @@ static void on_pose(float yaw, float pitch, float roll) {
     eyepiece_rpc_v1_Envelope message = eyepiece_rpc_v1_Envelope_init_zero;
     message.which_message = eyepiece_rpc_v1_Envelope_pose_tag;
     message.message.pose = (eyepiece_rpc_v1_Pose){
-        .device_us = now_us(), .yaw = y, .pitch = pitch, .roll = roll,
+        .device_us = ep_pose_time(t_us, now_us()), .yaw = y, .pitch = pitch, .roll = roll,
         .active = true, .source = eyepiece_rpc_v1_PoseSource_POSE_SOURCE_MCU
     };
     tx(&message);

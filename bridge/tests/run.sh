@@ -18,7 +18,7 @@ CF="-std=gnu11 -Wall -Wextra -Wno-unused-parameter -pthread -g"
 PB="$SRC/gen/eyepiece-rpc.pb.c $ROOT/device/lib/nanopb/pb_common.c $ROOT/device/lib/nanopb/pb_encode.c $ROOT/device/lib/nanopb/pb_decode.c"
 
 # unit tests: each includes the source under test
-for t in overlay_pool dispout_argb dispout_ownership; do
+for t in overlay_pool dispout_argb dispout_ownership pose_time; do
   $CC $CF $INC "$HERE/${t}_test.c" $PB -ldl -lm -o "$OUT/$t-test"
   "$OUT/$t-test"
 done

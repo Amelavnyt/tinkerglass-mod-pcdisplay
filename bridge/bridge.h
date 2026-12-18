@@ -145,7 +145,15 @@ int  hwdec_hal_init(void);
 
 /* headtrack.c — head attitude from tinkerglass's hub (core.hub, IMU provider, 100 Hz). A client
  * thread subscribes while head tracking is enabled; no DJI bus code in the bridge.         */
-typedef void (*pose_cb_t)(float yaw, float pitch, float roll);   /* degrees */
+/* degrees; t_us: when the sample reached the goggles (the hub's CLOCK_MONOTONIC stamp, the clock of
+ * now_us()), 0 when unknown */
+typedef void (*pose_cb_t)(float yaw, float pitch, float roll, uint64_t t_us);
+/* Pose.device_us: when the sample reached the goggles (t_us), so the PC's prediction sees the
+ * sample's own age and not the bridge's scheduling. Only a stamp of the last second counts (one
+ * clock, so anything else is a damaged sample); otherwise now. */
+static inline uint64_t ep_pose_time(uint64_t t_us, uint64_t now) {
+    return t_us && t_us <= now && now - t_us < 1000000u ? t_us : now;
+}
 int  headtrack_start(pose_cb_t cb);       /* client thread; nothing subscribed yet */
 void headtrack_enable(int on);             /* subscribe / unsubscribe (idempotent) */
 void headtrack_stop(void);
