@@ -25,3 +25,11 @@ Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
 
 Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
 product names are trademarks of SZ DJI Technology Co., Ltd.
+
+Modified version
+
+This version of PC Display was modified by Amelavnyt (December 2026): the bridge asks
+the PC for a keyframe when it needs one, the panel starts at 100 fps on 100 Hz displays,
+head poses carry the time their IMU sample reached the goggles, and the panel picks a
+screen, window or tab through the app's capture.
+Source: https://github.com/Amelavnyt/tinkerglass-mod-pcdisplay

@@ -1,19 +1,23 @@
 {
   "schema": 3,
-  "sdk": "^1.0.0",
+  "sdk": "^1.5.0",
   "id": "pcdisplay",
   "name": "PC Display",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "summary": "Use the goggles as a PC monitor over USB, with head tracking.",
   "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More → tinkerglass → Mods → PC Display with OK on the page's first row, then connect from the web app or eyepiece-pc.",
   "authors": [
     {
       "name": "Zuim"
+    },
+    {
+      "name": "Amelavnyt",
+      "github": "https://github.com/Amelavnyt"
     }
   ],
   "license": "AGPL-3.0-or-later",
   "links": {
-    "source": "https://github.com/tinkerglass-org/tinkerglass-mod-pcdisplay",
+    "source": "https://github.com/Amelavnyt/tinkerglass-mod-pcdisplay",
     "companions": [
       {
         "label": "eyepiece-pc (PC app)",

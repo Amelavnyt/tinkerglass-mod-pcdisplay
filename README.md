@@ -59,7 +59,15 @@ measured bit rate shows how the rate control copes with the low hint (not yet tr
 While streaming it shows the encoder that runs and the measured capture and encode rates. The
 browser sends a captured frame only when the screen changed, at most at its refresh rate, so a
 60 Hz monitor gives 60 fps in the 100 fps mode. Logic and tests: [web/encoder.ts](web/encoder.ts),
-[test/encoder.test.ts](test/encoder.test.ts).
+[test/encoder.test.ts](test/encoder.test.ts). The panel starts in the 100 fps mode where the monitor
+runs at 100 Hz or more (the goggles' panel is 100 Hz: 60 fps on it is shown 2, 2, 1 times), else 60.
+
+Keyframes: the bridge drops video until a keyframe after a connect, a full queue or a decoder error,
+and then asks the PC for one (`KeyRequest`, at most every 250 ms, reason 1 waiting, 2 queue full,
+3 decoder). The panel answers with the next frame, or at once with the last one again when the
+screen is still (WebCodecs sends a captured frame only when the screen changed), so a lost picture
+comes back within a frame. A keyframe every 10 s remains as a safety net (it was every 2 s, a
+bigger frame that costs bit rate and latency). eyepiece-pc already answered `KeyRequest`.
 
 ## Transport
 
@@ -103,6 +111,11 @@ unsubscribes when the PC turns it off or disconnects. The hub starts the MCU
 stream for its first subscriber and stops it when the last one is gone, also
 when a client dies (its socket closes). The bridge has no code of DJI's bus
 any more: it can't start the stream, so it can't leave it running either.
+
+Each pose carries the time its IMU sample reached the goggles (the hub's receive time on the
+goggles' monotonic clock, as the bridge's `Pong`), not the time the bridge sent it on, so the PC's
+prediction can measure the age of a pose; a time that is not plausible (none, in the future, or
+older than a second) falls back to the send time.
 
 Without a hub there is no head tracking (the bridge logs why and tries again
 once a second while the PC wants it, so a hub that starts later is picked up).

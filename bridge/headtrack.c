@@ -74,7 +74,9 @@ static void *hub_thread(void *arg) {
         if (m.hdr.type == TG_HUB_SAMPLE && m.hdr.topic == TG_HUB_TOPIC_IMU) {
             float yaw, pitch, roll;
             tg_hub_imu_ypr(&m.u.imu, &yaw, &pitch, &roll);
-            if (g_cb) g_cb(yaw, pitch, roll);
+            /* the hub's helper stamps a sample as it comes off DJI's bus: the PC gets that moment,
+             * not the later one this thread runs at */
+            if (g_cb) g_cb(yaw, pitch, roll, m.u.imu.t_us);
         } else if (m.hdr.type == TG_HUB_EVENT) {
             vlog("headtrack: hub: %s", tg_hub_strerror(m.hdr.status));
         }
