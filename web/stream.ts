@@ -14,8 +14,22 @@
 // with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
 import type { PanelClient } from "#tg/panel";
 import { describe, pairName, refusal, select, type AccelPref, type Candidate, type CodecPref, type Probe, type Selection, type Want } from "./encoder.ts";
+import { KeyRequests, asksForKeyframe } from "./keyreq.ts";
 import { CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
 import { StreamWriter } from "./writer.ts";
+
+/** The keyframe interval when the caller names none. The bridge asks for a keyframe whenever it
+ *  needs one (KeyRequest, ./keyreq.ts), so the periodic one is only a safety net: rare ones keep
+ *  the bit rate even (every keyframe is a burst several times a frame's size). */
+export const GOP_SECONDS = 10;
+/** A still screen sends no frames: a requested keyframe goes out this long after the request at the
+ *  latest, made from the last frame sent. */
+export const STILL_KEY_MS = 100;
+
+/** The frame rate to offer first: the goggles' panel refreshes about 100 times a second, so 100 fps
+ *  moves evenly; 60 fps on it is shown for 2, 2, 1 refreshes in turn. 100 only where this
+ *  computer's display (`refresh`, Hz, null when unknown) can deliver as many new frames. */
+export const defaultFps = (refresh: number | null): 60 | 100 => (refresh !== null && refresh >= 99 ? 100 : 60);
 
 // always the panel size: the goggles have no scaler (a smaller stream would be a small picture
 // in the middle); the capture is scaled to fit on the PC (canvas below)
@@ -29,7 +43,7 @@ export interface StreamOptions {
   bitrate: number;          // bit/s
   codec: CodecPref;         // an explicit codec is honoured or refused; only "auto" falls back
   accel: AccelPref;         // hardware / software encoder, same rule
-  gopSeconds?: number;      // keyframe interval (default 2 s)
+  gopSeconds?: number;      // keyframe interval (default GOP_SECONDS; the bridge asks for others)
   headTracking?: boolean;   // MCU head orientation (Pose → onPose); off by default, setHeadTracking() later
   onPose?: (p: Pose) => void;
   onStatus?: (s: StreamStats) => void;
@@ -138,7 +152,7 @@ async function openEncoder(c: Candidate, route: Route):
 
 export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   const fps = o.fps;
-  const gop = Math.max(1, Math.round((o.gopSeconds ?? 2) * fps));
+  const gop = Math.max(1, Math.round((o.gopSeconds ?? GOP_SECONDS) * fps));
   const say = (s: string) => o.onLog?.(s);
 
   if (!("VideoEncoder" in window)) throw new Error("WebCodecs VideoEncoder not available (use Chrome/Chromium)");
@@ -215,10 +229,26 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
 
   const send = (b: Uint8Array) => writer.control(b).catch(e => { if (running) void stop("USB: " + (e as Error).message); });
 
-  // ---- receive: Pong (clock sync), Frame (timings), Log, Info, acknowledgements ----
+  // ---- keyframes the bridge asks for (./keyreq.ts) ----
+  const keys = new KeyRequests(() => performance.now());
+  let lastFrame: VideoFrame | null = null;                   // the last frame encoded, for a still screen
+  let stillKey: ReturnType<typeof setTimeout> | undefined;
+  let encodeFrame: (f: VideoFrame, again?: boolean) => void = (f) => f.close();   // set once the stream runs
+  const keyRequested = () => {
+    keys.request();
+    if (stillKey !== undefined) return;
+    stillKey = setTimeout(() => {
+      stillKey = undefined;
+      // no new frame took the request (a still screen sends none): the last one again, as the keyframe
+      if (running && keys.pending && lastFrame) encodeFrame(lastFrame.clone(), true);
+    }, STILL_KEY_MS);
+  };
+
+  // ---- receive: Pong (clock sync), Frame (timings), Log, Info, acknowledgements, key requests ----
   const waiting = new Map<string, (status: number) => void>();       // request id → acknowledgement
   const onMessage = (m: Incoming) => {
     switch (m.type) {
+      case "key_request": keyRequested(); break;
       case "pose":
         o.onPose?.({ tDevUs: m.pose.deviceUs, yaw: m.pose.yaw, pitch: m.pose.pitch, roll: m.pose.roll });
         break;
@@ -232,7 +262,10 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
         st.dropped = m.frame.dropped;
         if (offsetUs !== null) st.lat.push((m.frame.shownUs - offsetUs - m.frame.ptsUs) / 1000);
         break;
-      case "log": say("goggles: " + m.line); break;
+      case "log":
+        say("goggles: " + m.line);
+        if (asksForKeyframe(m.line)) keyRequested();     // a bridge from before KeyRequest
+        break;
       case "info":
         say(`tinkerglass: bridge v${m.info.version}, decoder=${["none", "software", "hardware"][m.info.decoder] ?? m.info.decoder}`);
         infoSeen?.(m.info.version);
@@ -264,6 +297,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   const abandon = async (why: string) => {            // before the stats exist
     running = false;
     clearInterval(ping);
+    clearTimeout(stillKey);
     media.getTracks().forEach(t => t.stop());
     try { encoder.close(); } catch { /* ignore */ }
     writer.close();
@@ -315,15 +349,26 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   const canvas = new OffscreenCanvas(W, H);
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
   let n = 0;
-  const encodeFrame = (f: VideoFrame) => {
+  // `again`: the last frame sent, encoded once more as a requested keyframe (a still screen)
+  encodeFrame = (f: VideoFrame, again = false) => {
     if (!running) { f.close(); return; }
-    st.captured++;
-    st.source = `${f.displayWidth}x${f.displayHeight}`;
-    if (encoder.encodeQueueSize > 1 || writer.queuedVideo + encoder.encodeQueueSize >= 4) {
-      st.encDropped++; f.close(); return;
+    if (!again) {
+      st.captured++;
+      st.source = `${f.displayWidth}x${f.displayHeight}`;
+    }
+    const busy = encoder.encodeQueueSize > 1 || writer.queuedVideo + encoder.encodeQueueSize >= 4;
+    // a repeat is worth sending only as the keyframe asked for: when that cannot be now, a bit later
+    if (busy || (again && !writer.needsKeyframe && !keys.due)) {
+      if (busy && !again) st.encDropped++;
+      f.close();
+      if (again) keyRequested();
+      return;
     }
     let frame = f;
-    if (f.displayWidth !== W || f.displayHeight !== H) {
+    if (again) {
+      frame = new VideoFrame(f, { timestamp: nowUs() });   // a new moment: the latency numbers stay true
+      f.close();
+    } else if (f.displayWidth !== W || f.displayHeight !== H) {
       const s = Math.min(W / f.displayWidth, H / f.displayHeight);
       const w = Math.round(f.displayWidth * s), h = Math.round(f.displayHeight * s);
       ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
@@ -332,8 +377,13 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
       f.close();
     }
     capTs.set(frame.timestamp, nowUs());
-    encoder.encode(frame, { keyFrame: writer.needsKeyframe || n % gop === 0 });
+    // the writer's recovery and the periodic keyframe answer a request too (keys.sent)
+    const key = writer.needsKeyframe || keys.take() || n % gop === 0;
+    if (key) keys.sent();
+    encoder.encode(frame, { keyFrame: key });
     n++;
+    lastFrame?.close();
+    lastFrame = frame.clone();
     frame.close();
   };
 
@@ -379,6 +429,9 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     running = false;
     o.signal?.removeEventListener("abort", abortStream);
     clearInterval(ping); clearInterval(statT);
+    clearTimeout(stillKey);
+    lastFrame?.close();
+    lastFrame = null;
     readerAbort?.();
     media.getTracks().forEach(t => t.stop());
     try { encoder.close(); } catch { /* ignore */ }

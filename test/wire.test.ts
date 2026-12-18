@@ -38,6 +38,8 @@ test("incoming messages decode", () => {
   assert.deepEqual([ack.type, ack.id, ack.status], ["configure_ack", "1", CONFIGURE.UNSUPPORTED]);
   const pose = dec("8a020b0d0000c03f206328013003") as Extract<Incoming, { type: "pose" }>;     // floats are wire type 5
   assert.deepEqual(pose.pose, { yaw: 1.5, pitch: 0, roll: 0, deviceUs: 99, active: true, source: 3 });
+  assert.deepEqual(dec("e203020802"), { type: "key_request", reason: 2 });      // field 60: KeyRequest { reason: 2 }
+  assert.deepEqual(dec("e20300"), { type: "key_request", reason: 0 });          // proto3: an empty message is one too
   assert.equal(dec("").type, "unknown");
 });
 
@@ -62,10 +64,11 @@ async function freePort(): Promise<number> {
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-test("the bridge answers the panel's codec: Info, Configure acknowledged, Video shown", { skip: !hasCc && "needs Linux and gcc", timeout: 60_000 }, async () => {
+/** The host bridge (-N: null decoder, every access unit is "shown"; -H: no head tracking; -1: one
+ *  client) and a connection to it that collects what it sends. */
+async function liveBridge() {
   execFileSync(join(REPO, "mods/pcdisplay/bridge/build.sh"), [TMP], { stdio: "ignore" });
   const port = await freePort();
-  // -N: null decoder (every access unit is "shown"), -H: no head tracking, -1: one client
   bridge = spawn(join(TMP, "pcdisplay_bridge_host"), ["-N", "-H", "-1", "-p", String(port), "-l", "-"],
     { env: { ...process.env, TG_RUN_DIR: TMP }, stdio: "ignore" });
   let sock: Socket | null = null;
@@ -81,15 +84,19 @@ test("the bridge answers the panel's codec: Info, Configure acknowledged, Video 
   const seen: Incoming[] = [];
   const records = new RecordReader();
   sock.on("data", (d: Buffer) => { for (const r of records.push(d)) seen.push(decode(r)); });
-  const until = async <T extends Incoming["type"]>(type: T) => {
+  const until = async <T extends Incoming["type"]>(type: T, after = 0) => {
     for (let i = 0; i < 200; i++) {
-      const m = seen.find((x) => x.type === type);
+      const m = seen.slice(after).find((x) => x.type === type);
       if (m) return m as Extract<Incoming, { type: T }>;
       await sleep(25);
     }
     throw new Error(`no ${type}`);
   };
+  return { sock, seen, until };
+}
 
+test("the bridge answers the panel's codec: Info, Configure acknowledged, Video shown", { skip: !hasCc && "needs Linux and gcc", timeout: 60_000 }, async () => {
+  const { sock, until } = await liveBridge();
   const info = await until("info");
   assert.equal(info.info.version, EP_VERSION);
   assert.ok(info.info.flags & CAP.PANE_BGRA, "a -1 bridge offers panes");
@@ -108,4 +115,29 @@ test("the bridge answers the panel's codec: Info, Configure acknowledged, Video 
   assert.equal(pong.pcUs, 77);
   sock.destroy();
   await new Promise((ok) => bridge!.once("exit", ok));        // -1: ends with its client
+});
+
+test("video that does not start with a keyframe is dropped, and the bridge asks for one", { skip: !hasCc && "needs Linux and gcc", timeout: 60_000 }, async () => {
+  const { sock, seen, until } = await liveBridge();
+  await until("info");
+  sock.write(encode.configure("1", CODEC.H264));
+  assert.equal((await until("configure_ack")).status, CONFIGURE.READY);
+  sock.write(encode.video(10, CODEC.H264, false, new Uint8Array([0, 0, 0, 1, 0x41, 1])));
+  assert.equal((await until("key_request")).reason, 1, "1: waiting for a keyframe");
+  // a second dropped frame within 250 ms asks no more
+  const n = seen.length;
+  sock.write(encode.video(20, CODEC.H264, false, new Uint8Array([0, 0, 0, 1, 0x41, 2])));
+  sock.write(encode.ping(5));
+  await until("pong", n);
+  assert.equal(seen.slice(n).filter((m) => m.type === "key_request").length, 0, "rate-limited");
+  assert.ok(!seen.some((m) => m.type === "frame"), "nothing shown before the keyframe");
+  // the keyframe goes in, and what follows is shown
+  sock.write(encode.video(30, CODEC.H264, true, new Uint8Array([0, 0, 0, 1, 0x65, 3])));
+  assert.equal((await until("frame")).frame.ptsUs, 30);
+  const m = seen.length;
+  sock.write(encode.video(40, CODEC.H264, false, new Uint8Array([0, 0, 0, 1, 0x41, 4])));
+  await until("frame", m);
+  assert.equal(seen.slice(m).filter((x) => x.type === "key_request").length, 0, "no request while in step");
+  sock.destroy();
+  await new Promise((ok) => bridge!.once("exit", ok));
 });

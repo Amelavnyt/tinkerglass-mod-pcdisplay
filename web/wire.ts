@@ -9,7 +9,7 @@ export const MAX_RECORD = 4 << 20;
 /** Envelope field numbers (eyepiece-rpc.proto; permanent). */
 export const TAG = {
   id: 1, log: 32, pose: 33, video: 50, ping: 51, control: 52, gui_alpha: 56, pong: 57, frame: 58,
-  info: 59, gui_alpha_ack: 62, pane_alpha: 63, pane_alpha_ack: 64, configure: 65, configure_ack: 66,
+  info: 59, key_request: 60, gui_alpha_ack: 62, pane_alpha: 63, pane_alpha_ack: 64, configure: 65, configure_ack: 66,
 } as const;
 export const CODEC = { H264: 0, HEVC: 1 } as const;
 export const LAYOUT = { MONO: 0, SBS: 1 } as const;
@@ -96,6 +96,7 @@ export type Incoming =
   | { type: "log"; line: string }
   | { type: "configure_ack"; id: string; status: number }
   | { type: "ack"; id: string; status: number }      // gui_alpha_ack, pane_alpha_ack
+  | { type: "key_request"; reason: number }           // the bridge drops video until a keyframe
   | { type: "unknown"; tag: number };
 
 const envelope = (tag: number, body: Writer, id?: string) => {
@@ -146,6 +147,7 @@ export function decode(b: Uint8Array): Incoming {
       case TAG.log: { const l = fields(v).get(1); return { type: "log", line: l instanceof Uint8Array ? new TextDecoder().decode(l) : "" }; }
       case TAG.configure_ack: return { type: "configure_ack", id, status: num(fields(v), 2) };
       case TAG.gui_alpha_ack: case TAG.pane_alpha_ack: return { type: "ack", id, status: num(fields(v), 2) };
+      case TAG.key_request: return { type: "key_request", reason: num(fields(v), 1) };
       default: return { type: "unknown", tag };
     }
   }

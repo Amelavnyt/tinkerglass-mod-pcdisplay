@@ -6,12 +6,13 @@
   import type { PanelClient } from "#tg/panel";
   import { describe, refusal, type AccelPref, type CodecPref, type Selection } from "./encoder.ts";
   import { PoseView } from "./posegfx.ts";
-  import { H, W, measureRefresh, probeEncoders, startStream, type ActualEncoder, type StreamHandle, type StreamStats } from "./stream.ts";
+  import { H, W, defaultFps, measureRefresh, probeEncoders, startStream, type ActualEncoder, type StreamHandle, type StreamStats } from "./stream.ts";
   let { client }: { client: PanelClient } = $props();
 
   let handle: StreamHandle | null = $state(null);
   let starting = $state(false);
   let fps = $state(60);
+  let fpsChosen = false;    // picked by the user: the measured display no longer decides it
   let mbps = $state(20);
   // an explicit codec or encoder is used or refused; only Auto falls back (and says what it took)
   let codec = $state<CodecPref>("auto");
@@ -46,7 +47,7 @@
 
   // this page's display refresh rate (a screen at 60 Hz gives at most 60 new frames a second)
   let refresh = $state<number | null>(null);
-  $effect(() => { measureRefresh().then((r) => (refresh = r)); });
+  $effect(() => { measureRefresh().then((r) => { refresh = r; if (!fpsChosen) fps = defaultFps(r); }); });
 
   async function start() {
     note = ""; starting = true;
@@ -95,12 +96,15 @@
     </div>
   {:else if !handle}
     <div class="row small">
-      <label>fps <select id="pc-fps" bind:value={fps} disabled={starting}><option value={60}>60</option><option value={100}>100</option></select></label>
+      <label>fps <select id="pc-fps" bind:value={fps} onchange={() => (fpsChosen = true)} disabled={starting}><option value={60}>60</option><option value={100}>100</option></select></label>
       <label>Mbit/s <select id="pc-mbps" bind:value={mbps} disabled={starting}><option value={10}>10</option><option value={20}>20</option><option value={40}>40</option></select></label>
       <label>codec <select id="pc-codec" bind:value={codec} disabled={starting}><option value="auto">Auto (H.265, else H.264)</option><option value="h264">H.264</option><option value="hevc">H.265</option></select></label>
       <label>encoder <select id="pc-accel" bind:value={accel} disabled={starting}><option value="auto">Auto (hardware, else software)</option><option value="hardware">Hardware</option><option value="software">Software</option></select></label>
       <label class="check"><input type="checkbox" id="pc-head" bind:checked={head} disabled={starting} /> head tracking</label>
     </div>
+    {#if fps === 60}
+      <p class="small muted">The goggles' panel refreshes about 100 times a second: 60 fps is shown unevenly (each frame for 2, 2 or 1 refreshes). 100 fps moves evenly when the shared screen runs at 100 Hz or more.</p>
+    {/if}
     {#if probe === undefined}
       <p class="small muted">Asking the browser which encoders it can use…</p>
     {:else if planned}

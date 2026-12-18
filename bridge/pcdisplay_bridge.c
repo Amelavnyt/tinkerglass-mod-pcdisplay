@@ -437,6 +437,31 @@ static pthread_cond_t  g_q_cv = PTHREAD_COND_INITIALIZER;
 static uint32_t g_dropped;
 static int g_need_key = 1;
 
+/* ---- keyframe requests ----------------------------------------------------
+ * Whenever the bridge drops video until the next keyframe (a stream that does not start with one,
+ * a decode-queue overflow, a submit the decoder refused), it says so with a KeyRequest instead of
+ * waiting for the PC's next periodic keyframe. One request per resync, repeated at most every
+ * KEYREQ_MIN_US while frames keep being dropped. The reason is informational:          */
+enum { KEYREQ_WAITING = 1, KEYREQ_OVERFLOW = 2, KEYREQ_DECODER = 3 };
+#define KEYREQ_MIN_US 250000
+static uint64_t g_keyreq_last;         /* under g_q_mu; 0: none since the last keyframe went in */
+
+/* Under g_q_mu: whether a request is due now (and from now on counts as sent) */
+static int keyreq_due_locked(void) {
+    const uint64_t t = now_us();
+    if (g_keyreq_last && t - g_keyreq_last < KEYREQ_MIN_US) return 0;
+    g_keyreq_last = t;
+    return 1;
+}
+
+/* Without g_q_mu: tx() takes the connection's lock */
+static void send_key_request(uint32_t reason) {
+    eyepiece_rpc_v1_Envelope message = eyepiece_rpc_v1_Envelope_init_zero;
+    message.which_message = eyepiece_rpc_v1_Envelope_key_request_tag;
+    message.message.key_request.reason = reason;
+    tx(&message);
+}
+
 static void q_clear_locked(void) {
     while (g_qn) { free(g_q[g_qh].buf); g_qh = (g_qh + 1) % QCAP; g_qn--; g_dropped++; }
 }
@@ -448,16 +473,26 @@ static void q_resync_locked(void) {
 
 static void q_push(au_t a) {
     pthread_mutex_lock(&g_q_mu);
-    if (g_need_key && !a.key) { g_dropped++; free(a.buf); pthread_mutex_unlock(&g_q_mu); return; }
+    if (g_need_key && !a.key) {
+        g_dropped++;
+        free(a.buf);
+        const int ask = keyreq_due_locked();
+        pthread_mutex_unlock(&g_q_mu);
+        if (ask) send_key_request(KEYREQ_WAITING);
+        return;
+    }
     g_need_key = 0;
+    if (a.key) g_keyreq_last = 0;      /* the next resync asks at once */
     /* a keyframe makes everything queued before it irrelevant: if we are
      * lagging, skip ahead instead of letting latency accumulate            */
     if (a.key && g_qn > 1) q_clear_locked();
     if (g_qn == QCAP) {               /* hopelessly behind: resync on IDR  */
         q_resync_locked();
         free(a.buf); g_dropped++;
+        const int ask = keyreq_due_locked();
         pthread_mutex_unlock(&g_q_mu);
         vlog("decode queue overflow → waiting for next keyframe");
+        if (ask) send_key_request(KEYREQ_OVERFLOW);
         return;
     }
     g_q[g_qt] = a; g_qt = (g_qt + 1) % QCAP; g_qn++;
@@ -659,8 +694,10 @@ static void *decode_thread(void *arg) {
         if (hwdec_submit(hw, a.data, (int)a.len, a.pts) < 0) {
             pthread_mutex_lock(&g_q_mu);
             q_resync_locked();
+            const int ask = keyreq_due_locked();
             pthread_mutex_unlock(&g_q_mu);
             vlog("decoder submit failed → waiting for next keyframe");
+            if (ask) send_key_request(KEYREQ_DECODER);
         }
         free(a.buf);
     }
@@ -849,6 +886,7 @@ static void serve_client(int fd, int usb_bulk) {
     pthread_mutex_unlock(&g_tx_mu);
     pthread_mutex_lock(&g_q_mu);
     g_need_key = 1;
+    g_keyreq_last = 0;                 /* a new client is asked at once if it starts without a keyframe */
     pthread_mutex_unlock(&g_q_mu);
 
     /* GFX1 panes need the bridge to end with its client: a decoder on the video plane cannot
